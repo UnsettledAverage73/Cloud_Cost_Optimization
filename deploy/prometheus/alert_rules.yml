@@ -1,0 +1,84 @@
+groups:
+  - name: cloudpulse_finops_alerts
+    rules:
+      - alert: CriticalCostAnomalyDetected
+        expr: cloudpulse_anomalies_detected{severity="critical"} > 0
+        for: 1m
+        labels:
+          severity: critical
+          category: finops
+        annotations:
+          summary: "Critical cloud spend spike or anomaly detected"
+          description: "One or more cloud services have exceeded the 7-day moving average by >40%."
+
+      - alert: FinOpsHealthScoreCritical
+        expr: cloudpulse_finops_health_score{pillar="overall"} < 60
+        for: 5m
+        labels:
+          severity: warning
+          category: finops
+        annotations:
+          summary: "FinOps Health Score has fallen into Critical range (<60)"
+          description: "Overall cloud cost & security efficiency score is currently {{ $value }}/100."
+
+      - alert: HighPotentialWasteUnaddressed
+        expr: cloudpulse_potential_savings_identified_usd > 1000
+        for: 15m
+        labels:
+          severity: warning
+          category: finops
+        annotations:
+          summary: "Over $1,000 in monthly cloud waste identified"
+          description: "Unattached EBS, idle NAT gateways, or unassociated EIPs total ${{ $value }}/mo in potential savings."
+
+      - alert: SustainedIdleWorkloadsDetected
+        expr: cloudpulse_idle_resources_count > 0
+        for: 10m
+        labels:
+          severity: warning
+          category: finops
+        annotations:
+          summary: "Sustained idle compute workloads detected (>2h inactivity)"
+          description: "{{ $value }} compute instance(s) have been idle (<5% CPU and <10 KB/s network) for over 2 hours and are pending auto-shutdown grace periods."
+
+  - name: cloudpulse_sre_alerts
+    rules:
+      - alert: HighHttpP95Latency
+        expr: histogram_quantile(0.95, sum by (le) (rate(cloudpulse_http_request_duration_seconds_bucket[2m]))) > 1.5
+        for: 2m
+        labels:
+          severity: critical
+          category: sre
+        annotations:
+          summary: "High API Gateway p95 latency (>1.5s)"
+          description: "API p95 latency is currently {{ $value }}s."
+
+      - alert: HighHttp5xxErrorRate
+        expr: (sum(rate(cloudpulse_http_requests_total{status=~"5.."}[2m])) / clamp_min(sum(rate(cloudpulse_http_requests_total[2m])), 0.001)) * 100 > 5
+        for: 2m
+        labels:
+          severity: critical
+          category: sre
+        annotations:
+          summary: "High 5xx server error rate (>5%)"
+          description: "CloudPulse API 5xx error rate is {{ $value }}%."
+
+      - alert: TimescaleDBConnectionDown
+        expr: cloudpulse_database_connected == 0
+        for: 1m
+        labels:
+          severity: critical
+          category: infrastructure
+        annotations:
+          summary: "TimescaleDB connection failed"
+          description: "CloudPulse backend cannot communicate with TimescaleDB."
+
+      - alert: HighRateLimitingSpike
+        expr: sum(rate(cloudpulse_rate_limited_requests_total[1m])) > 5
+        for: 1m
+        labels:
+          severity: warning
+          category: security
+        annotations:
+          summary: "Surge in rate-limited requests (>5 req/s)"
+          description: "Possible API abuse or denial of service detected."

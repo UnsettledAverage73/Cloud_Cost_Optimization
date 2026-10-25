@@ -228,6 +228,45 @@ services:
       - timescaledb
     restart: unless-stopped
 
+  # 11. Prometheus Metrics Scraper
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: cloudpulse-micro-prometheus
+    restart: unless-stopped
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./deploy/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./deploy/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - micro-prometheus-data:/prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--web.enable-lifecycle"
+    depends_on:
+      - gateway
+
+  # 12. Grafana Dashboards
+  grafana:
+    image: grafana/grafana:latest
+    container_name: cloudpulse-micro-grafana
+    restart: unless-stopped
+    ports:
+      - "3001:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH=/var/lib/grafana/dashboards/cloudpulse-finops-overview.json
+    volumes:
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - micro-grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+
 volumes:
   micro-timescaledb-data:
   micro-redis-data:
+  micro-prometheus-data:
+  micro-grafana-data:

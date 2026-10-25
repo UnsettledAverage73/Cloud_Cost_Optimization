@@ -16,6 +16,7 @@ import {
   Send,
   Sparkles,
   Zap,
+  PowerOff,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -23,6 +24,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/empty-state'
+import { SandboxSimulateModal } from '@/components/dashboard/modals/SandboxSimulateModal'
 import { SectionTitle, SectionStatusBadge } from '@/components/dashboard'
 import { useOptimisticToast } from '@/components/ui/optimistic-toast'
 import { formatCurrency } from '@/lib/formatters'
@@ -57,6 +59,8 @@ export function OptimizationView({
   const [gitopsLoading, setGitopsLoading] = useState(false)
   const [gitopsPackage, setGitopsPackage] = useState<any | null>(null)
   const [gitopsCopied, setGitopsCopied] = useState(false)
+
+  const [sandboxTarget, setSandboxTarget] = useState<any | null>(null)
 
   const appliedSet = useMemo(() => new Set(applied || []), [applied])
   const pendingItems = useMemo(() => items.filter((i: any) => !appliedSet.has(i.id)), [items, appliedSet])
@@ -422,6 +426,21 @@ export function OptimizationView({
                       >
                         <GitPullRequest className="mr-1 size-3" />GitOps PR
                       </Button>
+
+                      {((item.action && item.action.toLowerCase().includes('stop')) ||
+                        (item.type && item.type.toLowerCase().includes('idle')) ||
+                        (item.title && item.title.toLowerCase().includes('stop'))) && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="text-xs border-rose-500/40 text-rose-700 dark:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 px-2 font-semibold"
+                          onClick={() => setSandboxTarget(item)}
+                          title="Simulate 5-layer safety sandbox and execute direct shutdown"
+                        >
+                          <PowerOff className="mr-1 size-3 text-rose-600 dark:text-rose-400" />Sandbox Stop
+                        </Button>
+                      )}
+
                       <Button
                         size="sm"
                         variant={done ? 'secondary' : 'default'}
@@ -620,7 +639,27 @@ export function OptimizationView({
           </div>
         </DialogContent>
       </Dialog>
+
+      {/* Pre-Execution Sandbox Simulation Modal */}
+      {sandboxTarget && (
+        <SandboxSimulateModal
+          open={!!sandboxTarget}
+          onOpenChange={(isOpen) => {
+            if (!isOpen) setSandboxTarget(null)
+          }}
+          resourceId={sandboxTarget.resource_id || sandboxTarget.id}
+          resourceName={sandboxTarget.title}
+          instanceType={sandboxTarget.current_type || 't3.medium'}
+          apiUrl={apiUrl}
+          onSuccess={() => {
+            if (sandboxTarget?.id) {
+              setApplied([...applied, sandboxTarget.id])
+            }
+          }}
+        />
+      )}
     </>
   )
 }
 export default OptimizationView
+

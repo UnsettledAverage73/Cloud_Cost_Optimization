@@ -67,9 +67,33 @@ async def copilot_chat(payload: dict):
     - Terraform/OpenTofu PR generation
     """
     user_message = payload.get("message") or payload.get("prompt") or payload.get("query") or ""
-    history = payload.get("history", [])
-    response = copilot_agent.chat(user_message=user_message, history=history)
-    return response
+    import time
+    t0 = time.perf_counter()
+    try:
+        response = copilot_agent.chat(user_message=user_message, history=history)
+        dur = time.perf_counter() - t0
+        try:
+            from core.metrics import record_copilot_query
+            record_copilot_query(provider="groq", status="success", duration_seconds=dur)
+        except Exception:
+            try:
+                from backend.core.metrics import record_copilot_query
+                record_copilot_query(provider="groq", status="success", duration_seconds=dur)
+            except Exception:
+                pass
+        return response
+    except Exception as e:
+        dur = time.perf_counter() - t0
+        try:
+            from core.metrics import record_copilot_query
+            record_copilot_query(provider="groq", status="error", duration_seconds=dur)
+        except Exception:
+            try:
+                from backend.core.metrics import record_copilot_query
+                record_copilot_query(provider="groq", status="error", duration_seconds=dur)
+            except Exception:
+                pass
+        raise e
 
 
 @router.post("/api/v2/architect/chat")

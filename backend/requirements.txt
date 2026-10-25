@@ -21,3 +21,4 @@ langsmith>=0.1.0
 duckdb>=0.10.0
 pyarrow>=14.0.0
 reportlab>=4.0.0
+pyyaml>=6.0

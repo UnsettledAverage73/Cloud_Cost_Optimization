@@ -237,33 +237,109 @@ async def send_teams_batch_finops_digest(payload: Optional[dict] = None):
 @router.post("/api/v2/notifications/scan-idle-cpu-and-alert")
 async def scan_idle_cpu_and_alert(payload: Optional[dict] = None):
     payload = payload or {}
-    threshold = float(payload.get("cpu_threshold_percent", 5.0))
-    inventory = resolve_active_inventory()
-    nodes = inventory.get("compute", {}).get("nodes", []) or inventory.get("nodes", [])
-    idle_nodes = [n for n in nodes if float(n.get("cpu_utilization", 100.0)) < threshold and n.get("state") == "running"]
+    win_mins = int(payload.get("window_minutes", 120))
+    cpu_thresh = float(payload.get("cpu_threshold_percent", payload.get("max_cpu_percent", 5.0)))
+    net_thresh = float(payload.get("network_threshold_kbps", 10.0))
+    grace_mins = int(payload.get("grace_period_minutes", 10))
 
-    dispatched = False
-    if idle_nodes:
-        first = idle_nodes[0]
-        card = notification_engine.format_slack_alert(
-            resource_id=first.get("instance_id", "i-unknown"),
-            finding_title=f"⚠️ Low CPU Workload Detected (<{threshold}% utilization)",
-            severity="HIGH",
-            current_monthly_spend=float(first.get("cost", 30.40)),
-            potential_monthly_savings=float(first.get("cost", 30.40)) * 0.7,
-            recommended_action="Downsize instance or enroll in automated stopping schedule"
-        )
-        cfg = notification_engine.get_config()
-        token = cfg.get("slack_bot_token")
-        if token:
-            dispatched = notification_engine.dispatch_slack_api(token, "all-average", card)
+    try:
+        from services.idle_detector import idle_workload_detector
+    except ImportError:
+        from backend.services.idle_detector import idle_workload_detector
+
+    results = await idle_workload_detector.scan_fleet_and_trigger_grace(
+        window_minutes=win_mins,
+        cpu_threshold=cpu_thresh,
+        network_kbps_threshold=net_thresh,
+        grace_minutes=grace_mins,
+        auto_dispatch_slack=True
+    )
+
+    first = results[0] if results else {}
+    return {
+        "status": "success",
+        "idle_nodes_detected": len(results),
+        "dispatched": bool(first.get("slack_dispatched", False)),
+        "destination": "Slack",
+        "instance_id": first.get("instance_id"),
+        "instance_name": first.get("instance_name"),
+        "cpu_utilization": first.get("cpu_observed_avg"),
+        "network_kbps": first.get("network_observed_avg_kbps"),
+        "monthly_waste": first.get("monthly_waste_usd"),
+        "grace_period_minutes": grace_mins,
+        "nodes": [r.get("instance_id") for r in results]
+    }
+
+
+@router.post("/api/v2/notifications/slack/verify-actions")
+async def verify_slack_actions_microservice(payload: Optional[dict] = None):
+    payload = payload or {}
+    test_instance_id = payload.get("instance_id", "i-test-verify-slack")
+    cfg = notification_engine.get_config()
+    has_token = bool(cfg.get("slack_bot_token"))
+    has_webhook = bool(cfg.get("slack_webhook_url"))
+    channel = cfg.get("slack_channel", "all-average")
+
+    try:
+        from services.scheduler_engine import scheduler_engine
+    except ImportError:
+        from backend.services.scheduler_engine import scheduler_engine
+
+    import uuid
+    from datetime import datetime, timezone, timedelta
+    test_job_id = f"job-verify-{uuid.uuid4().hex[:6]}"
+    now_utc = datetime.now(timezone.utc)
+    test_job = {
+        "id": test_job_id,
+        "instance_id": test_instance_id,
+        "action": "STOP",
+        "scheduled_at": (now_utc + timedelta(minutes=10)).isoformat(),
+        "status": "NOTIFYING",
+        "reason": "Live test job for Slack action verification",
+        "execution_details": {
+            "expires_at": (now_utc + timedelta(minutes=10)).isoformat(),
+            "grace_period_minutes": 10
+        },
+        "created_at": now_utc.isoformat(),
+        "executed_at": None,
+        "blocked_reason": None
+    }
+    scheduler_engine._record_job(test_job)
+
+    keep_running_payload = {
+        "type": "block_actions",
+        "actions": [
+            {
+                "action_id": "cloudpulse_scheduler_keep_running",
+                "value": json.dumps({
+                    "action": "keep_running",
+                    "job_id": test_job_id,
+                    "instance_id": test_instance_id,
+                    "hours": 2
+                })
+            }
+        ]
+    }
+    keep_res = notification_engine.handle_interactive_callback(keep_running_payload)
+    jobs_after = scheduler_engine.list_jobs(limit=10)
+    updated_job = next((j for j in jobs_after if j.get("id") == test_job_id), None)
+    keep_succeeded = bool(updated_job and updated_job.get("status") == "OVERRIDDEN")
 
     return {
         "status": "success",
-        "idle_nodes_detected": len(idle_nodes),
-        "alert_dispatched": dispatched,
-        "nodes": [n.get("instance_id") for n in idle_nodes]
+        "connectivity": {
+            "has_bot_token": has_token,
+            "has_webhook_url": has_webhook,
+            "target_channel": channel
+        },
+        "action_pipeline_test": {
+            "test_job_id": test_job_id,
+            "keep_running_callback_result": keep_res,
+            "job_status_transitioned_to_overridden": keep_succeeded,
+            "actions_functional": keep_succeeded
+        }
     }
+
 
 
 # =========================================================================

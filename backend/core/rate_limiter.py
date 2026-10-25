@@ -135,6 +135,16 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
         allowed, remaining, retry_after = rate_limiter.is_allowed(tier_key, max_limit)
 
         if not allowed:
+            try:
+                from core.metrics import record_rate_limit_metric
+                record_rate_limit_metric(path)
+            except Exception:
+                try:
+                    from backend.core.metrics import record_rate_limit_metric
+                    record_rate_limit_metric(path)
+                except Exception:
+                    pass
+
             return JSONResponse(
                 status_code=429,
                 content={

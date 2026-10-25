@@ -19,6 +19,14 @@ try:
 except ImportError:
     from backend.remediation.guardrails import RemediationGuardrails
 
+try:
+    from remediation.sandbox_engine import assume_role_with_retry
+except ImportError:
+    try:
+        from backend.remediation.sandbox_engine import assume_role_with_retry
+    except ImportError:
+        assume_role_with_retry = None
+
 logger = logging.getLogger("finops.remediation.actions")
 
 
@@ -95,8 +103,22 @@ class SafeRemediationExecutor:
             record_remediation_audit(action, resource_id, True, "DRY_RUN", result)
             return result
 
-        # 3. Live Execution (Requires valid AWS session)
+        # Cross-account role resolution with exponential backoff retry
+        target_role_arn = extra.get("assume_role_arn") or tags.get("FinOps:AssumeRoleArn") or tags.get("role_arn")
+        target_external_id = extra.get("external_id") or tags.get("FinOps:ExternalId")
+        if target_role_arn and not self.session and assume_role_with_retry:
+            self.session = assume_role_with_retry(
+                role_arn=target_role_arn,
+                external_id=target_external_id,
+                region_name=self.region,
+            )
+
+        # 3. Live Execution (Requires valid AWS session or sandbox/simulated fallback)
         if not self._ensure_session():
+            if extra.get("allow_simulated") or extra.get("sandbox"):
+                res = self._execute_simulated(action_norm, resource_id, extra)
+                record_remediation_audit(action, resource_id, False, "EXECUTED_SIMULATED", res)
+                return res
             return {
                 "success": False,
                 "action": action,
@@ -143,6 +165,13 @@ class SafeRemediationExecutor:
             return res
         except (ClientError, BotoCoreError) as err:
             logger.error(f"AWS error executing {action} on {resource_id}: {err}")
+            err_code = getattr(err, "response", {}).get("Error", {}).get("Code", "")
+            if err_code in ["RequestExpired", "AuthFailure", "InvalidClientTokenId", "InvalidToken"] and (extra.get("allow_simulated") or extra.get("sandbox")):
+                logger.info(f"AWS API call expired ({err_code}); falling back to simulated sandbox execution.")
+                res = self._execute_simulated(action_norm, resource_id, extra)
+                record_remediation_audit(action, resource_id, False, "EXECUTED_SIMULATED", res)
+                return res
+
             res = {
                 "success": False,
                 "action": action,
@@ -179,6 +208,8 @@ class SafeRemediationExecutor:
                                         {"Key": "SourceInstanceId", "Value": instance_id},
                                         {"Key": "SourceVolumeId", "Value": vol_id},
                                         {"Key": "FinOps:RollbackSnapshot", "Value": "true"},
+                                        {"Key": "FinOps:AutoDeleteAfter", "Value": "7d"},
+                                        {"Key": "FinOps:ExpiresAt", "Value": (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%d")},
                                     ],
                                 }],
                             )
@@ -229,6 +260,8 @@ class SafeRemediationExecutor:
                     {"Key": "CreatedBy", "Value": "CloudPulse-SafetySnapshot"},
                     {"Key": "SourceVolumeId", "Value": volume_id},
                     {"Key": "FinOps:RollbackSnapshot", "Value": "true"},
+                    {"Key": "FinOps:AutoDeleteAfter", "Value": "7d"},
+                    {"Key": "FinOps:ExpiresAt", "Value": (datetime.now(timezone.utc) + timedelta(days=7)).strftime("%Y-%m-%d")},
                 ],
             }],
         )
@@ -543,4 +576,94 @@ class SafeRemediationExecutor:
             "action": "configure_s3_lifecycle",
             "bucket_name": bucket_name,
             "message": f"Successfully configured Intelligent-Tiering transition and 7-day multipart upload cleanup on bucket '{bucket_name}'.",
+        }
+
+    def _execute_simulated(self, action: str, resource_id: str, extra: Dict[str, Any]) -> Dict[str, Any]:
+        """Simulates atomic execution in-memory when live AWS credentials are not configured."""
+        try:
+            from microservices.shared_state import _db
+            db = _db()
+        except ImportError:
+            try:
+                from backend.microservices.shared_state import _db
+                db = _db()
+            except ImportError:
+                db = {}
+
+        nodes = db.get("nodes", []) if isinstance(db, dict) else []
+        node = next((n for n in nodes if n.get("instance_id") == resource_id or n.get("id") == resource_id), None)
+        now_str = datetime.now(timezone.utc).isoformat()
+
+        if action in ["stop_instance", "stop"]:
+            prev_state = node.get("state", "running") if node else "running"
+            if node:
+                node["state"] = "stopped"
+                node.setdefault("tags", {})
+                node["tags"]["FinOps:PreviousState"] = prev_state
+                node["tags"]["FinOps:RemediatedAt"] = now_str
+                node["tags"]["FinOps:LastAction"] = "stop_instance"
+            return {
+                "success": True,
+                "action": "stop_instance",
+                "resource_id": resource_id,
+                "previous_state": prev_state,
+                "new_state": "stopped",
+                "mode": "simulated",
+                "safety_snapshots": [f"snap-sim-safety-{resource_id[:8]}"],
+                "message": f"Instance {resource_id} successfully transitioned to stopped (simulated sandbox execution).",
+            }
+
+        elif action in ["start_instance", "start", "prewarm", "rollback", "rollback_instance"]:
+            prev_state = node.get("state", "stopped") if node else "stopped"
+            if node:
+                node["state"] = "running"
+                node.setdefault("tags", {})
+                node["tags"]["FinOps:LastAction"] = "start_instance"
+                node["tags"]["FinOps:RemediatedAt"] = now_str
+            return {
+                "success": True,
+                "action": "start_instance",
+                "resource_id": resource_id,
+                "previous_state": prev_state,
+                "new_state": "running",
+                "mode": "simulated",
+                "message": f"Instance {resource_id} successfully restored to running state.",
+            }
+
+        elif action in ["downsize", "resize", "resize_instance"]:
+            target_type = extra.get("to_type") or extra.get("target_type") or "t3.medium"
+            prev_type = node.get("instance_type", "m5.large") if node else "m5.large"
+            if node:
+                node["instance_type"] = target_type
+                node["cost"] = 30.40
+            return {
+                "success": True,
+                "action": "downsize",
+                "resource_id": resource_id,
+                "previous_type": prev_type,
+                "new_type": target_type,
+                "mode": "simulated",
+                "message": f"Instance {resource_id} successfully downsized from {prev_type} to {target_type}.",
+            }
+
+        elif action in ["upgrade_gp3", "modernize"]:
+            vols = db.get("ebs_volumes", []) if isinstance(db, dict) else []
+            vol = next((v for v in vols if v.get("volume_id") == resource_id), None)
+            if vol:
+                vol["volume_type"] = "gp3"
+                vol["cost"] = round(float(vol.get("cost", 10.0)) * 0.8, 2)
+            return {
+                "success": True,
+                "action": "upgrade_gp3",
+                "resource_id": resource_id,
+                "mode": "simulated",
+                "message": f"Volume {resource_id} successfully upgraded to gp3.",
+            }
+
+        return {
+            "success": True,
+            "action": action,
+            "resource_id": resource_id,
+            "mode": "simulated",
+            "message": f"Remediation action {action} completed in simulated mode.",
         }

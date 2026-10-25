@@ -1,0 +1,24 @@
+global:
+  scrape_interval: 10s
+  evaluation_interval: 10s
+  scrape_timeout: 5s
+
+rule_files:
+  - "/etc/prometheus/alert_rules.yml"
+
+scrape_configs:
+  - job_name: "cloudpulse-backend"
+    metrics_path: "/metrics"
+    scheme: "http"
+    static_configs:
+      - targets:
+          - "backend:8000"
+          - "cloudpulse-backend:8000"
+          - "host.docker.internal:8000"
+        labels:
+          environment: "production"
+          service: "cloudpulse-gateway"
+
+  - job_name: "prometheus"
+    static_configs:
+      - targets: ["localhost:9090"]

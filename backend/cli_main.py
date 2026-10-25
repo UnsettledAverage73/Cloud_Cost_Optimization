@@ -14,7 +14,7 @@ import argparse
 import urllib.request
 import urllib.error
 from pathlib import Path
-from typing import Dict, Any, Optional
+from typing import Dict, Any, Optional, List, Union, Tuple
 
 # Ensure parent, backend, and venv paths are importable
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -1361,6 +1361,121 @@ def cmd_rollback(args):
         out.append(f"  • Reason               : {res.get('message')}")
     out.append("=" * 88 + "\n")
     emit_output("\n".join(out), output_dest)
+
+
+def cmd_stop(args):
+    """
+    Directly stops an idle server with pre-execution sandbox verification and automated rollback protection.
+    """
+    import asyncio
+    resource_id = getattr(args, "resource_id", None)
+    if not resource_id:
+        print(f"{RED}Error:{RESET} Target resource ID is required (e.g. `cloudpulse stop i-09f81a2b3c4d5e6f7`)")
+        sys.exit(1)
+
+    force = getattr(args, "force", False)
+    simulate_only = getattr(args, "simulate", False) or getattr(args, "dry_run", False)
+    yes_flag = getattr(args, "yes", False)
+    fmt = get_report_format(args)
+    output_dest = getattr(args, "output", None)
+
+    try:
+        from remediation.sandbox_engine import sandbox_engine
+    except ImportError:
+        from backend.remediation.sandbox_engine import sandbox_engine
+
+    # Step 1: Pre-Execution Sandbox Simulation
+    receipt = asyncio.run(sandbox_engine.simulate_action(
+        resource_id=resource_id,
+        action="stop_instance",
+        allow_force=force
+    ))
+
+    if fmt == "json":
+        if simulate_only:
+            emit_output(json.dumps(receipt, indent=2), output_dest)
+            return
+
+    # Render Simulation Receipt
+    out = []
+    out.append(get_banner_str())
+    out.append("=" * 88)
+    out.append("     🔬 CLOUDPULSE PRE-EXECUTION SANDBOX SIMULATION RECEIPT")
+    out.append("=" * 88)
+    target = receipt.get("target", {})
+    risk = receipt.get("risk_assessment", {})
+    fin = receipt.get("financial_impact", {})
+    verifs = receipt.get("safety_verifications", {})
+
+    out.append(f"  • Simulation ID        : {CYAN}{receipt.get('simulation_id')}{RESET}")
+    out.append(f"  • Target Resource      : {BOLD}{target.get('resource_id')}{RESET} ({target.get('name')})")
+    out.append(f"  • Instance Type        : {target.get('instance_type')} ({target.get('current_state')})")
+    out.append(f"  • Region               : {target.get('region')}")
+    out.append(f"  • Financial Impact     : Net Savings {GREEN}${fin.get('net_monthly_savings_usd'):.2f}/mo{RESET} (${fin.get('net_annual_savings_usd'):.2f}/yr)")
+
+    rl = risk.get("risk_level", "LOW")
+    rl_color = GREEN if rl == "LOW" else (YELLOW if rl == "MEDIUM" else RED)
+    out.append(f"  • Risk Assessment      : {rl_color}{rl} (Score: {risk.get('risk_score')}/100){RESET}")
+    out.append(f"  • Pre-Execution Status : {GREEN if receipt.get('can_execute') else RED}{receipt.get('status')}{RESET}")
+    out.append("-" * 88)
+    out.append("     🛡️ 5-LAYER PRE-FLIGHT VERIFICATIONS:")
+    for v_name, v_data in verifs.items():
+        st = v_data.get("status", "PASSED")
+        st_col = GREEN if st == "PASSED" else (YELLOW if st == "WARNING" else RED)
+        out.append(f"       [{st_col}{st:7s}{RESET}] {v_name.replace('_', ' ').title()}")
+    out.append("-" * 88)
+    out.append("     📋 ATOMIC EXECUTION RECIPE:")
+    for step in receipt.get("execution_recipe", []):
+        out.append(f"       • {step}")
+    out.append("=" * 88)
+
+    if simulate_only:
+        out.append(f"{YELLOW}Simulation complete. No cloud infrastructure was modified.{RESET}\n")
+        emit_output("\n".join(out), output_dest)
+        return
+
+    if not receipt.get("can_execute") and not force:
+        out.append(f"{RED}Action Blocked by Safety Guardrails.{RESET} Use `--force` to override.\n")
+        emit_output("\n".join(out), output_dest)
+        sys.exit(1)
+
+    print("\n".join(out))
+
+    if not yes_flag:
+        confirm = input(f"\nProceed with shutting down {BOLD}{resource_id}{RESET}? (y/N): ").strip().lower()
+        if confirm not in ["y", "yes"]:
+            print(f"{YELLOW}Aborted by user.{RESET}")
+            return
+
+    # Step 2: Atomic Execution
+    print(f"\n{CYAN}Executing live shutdown with safety snapshot and watchdog registration...{RESET}")
+    exec_res = asyncio.run(sandbox_engine.execute_action(
+        resource_id=resource_id,
+        action="stop_instance",
+        allow_force=force,
+        simulation_id=receipt.get("simulation_id")
+    ))
+
+    if fmt == "json":
+        emit_output(json.dumps(exec_res, indent=2), output_dest)
+        return
+
+    res_out = []
+    res_out.append("=" * 88)
+    if exec_res.get("success"):
+        res_out.append(f"     ✅ SHUTDOWN SUCCESSFUL: {BOLD}{resource_id}{RESET}")
+        res_out.append("=" * 88)
+        res_out.append(f"  • Previous State       : {exec_res.get('previous_state')}")
+        res_out.append(f"  • New State            : {GREEN}{exec_res.get('new_state')}{RESET}")
+        res_out.append(f"  • Safety Snapshots     : {', '.join(exec_res.get('safety_snapshots', [])) or 'None'}")
+        res_out.append(f"  • SLA Watchdog Active  : {CYAN}{exec_res.get('watch_id')}{RESET} (Duration: 60 mins)")
+        res_out.append(f"  • Rollback Ready       : Instant rollback available via: `cloudpulse rollback {resource_id}`")
+    else:
+        res_out.append(f"     ❌ SHUTDOWN FAILED: {BOLD}{resource_id}{RESET}")
+        res_out.append("=" * 88)
+        res_out.append(f"  • Error                : {RED}{exec_res.get('error')}{RESET}")
+    res_out.append("=" * 88 + "\n")
+    emit_output("\n".join(res_out), output_dest)
 
 
 def normalize_live_inventory(raw_inv: dict, account_id: str = "582812122408", account_name: str = "AWS Learner Lab") -> dict:
@@ -3894,6 +4009,18 @@ def main():
     p_rollback.add_argument("--output", "-o", default=None, help="File path to save the generated report")
     p_rollback.add_argument("--json", dest="json_only", action="store_true", help="Output raw JSON (shorthand for --format json)")
 
+    # stop (Pre-Execution Sandbox Direct Shutdown)
+    p_stop = subparsers.add_parser("stop", parents=[common_parser], help="Safely stop an idle cloud server with 5-layer sandbox pre-execution simulation and canary watchdog")
+    p_stop.add_argument("resource_id", help="Target EC2 instance or server ID to stop (e.g. i-09f81a2b3c4d5e6f7)")
+    p_stop.add_argument("--simulate", "-s", action="store_true", help="Run 5-layer pre-execution sandbox simulation only without stopping")
+    p_stop.add_argument("--dry-run", "-d", action="store_true", help="Alias for --simulate")
+    p_stop.add_argument("--force", "-f", action="store_true", help="Override production tag / high-risk guardrails")
+    p_stop.add_argument("--yes", "-y", action="store_true", help="Bypass interactive confirmation prompt and execute immediately if simulation passes")
+    p_stop.add_argument("--format", "-m", choices=["table", "json", "markdown", "md"], default="table", help="Output format (default: table)")
+    p_stop.add_argument("--output", "-o", default=None, help="File path to save output receipt")
+    p_stop.add_argument("--json", dest="json_only", action="store_true", help="Output raw JSON receipt (shorthand for --format json)")
+
+
     # anomalies (Real-Time Cost Anomaly Detection)
     p_anom = subparsers.add_parser("anomalies", parents=[common_parser], help="Detect real-time spend spikes, runaway compute, and unattached resource waste")
     p_anom.add_argument("--severity", "-s", choices=["all", "critical", "high", "medium", "low"], default="all", help="Severity filter (default: all)")
@@ -4008,6 +4135,7 @@ def main():
         "recommend": cmd_recommend,
         "rag-test": cmd_rag_test,
         "rollback": cmd_rollback,
+        "stop": cmd_stop,
     }
 
     cmd_fn = dispatch.get(args.command)

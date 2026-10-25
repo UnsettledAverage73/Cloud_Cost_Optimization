@@ -93,7 +93,12 @@ class FinOpsNotificationEngine:
                 "anomaly_min_severity": "MEDIUM",
                 "on_grace_period": True,
                 "on_sla_breach": True,
-                "on_gitops_pr": True
+                "on_gitops_pr": True,
+                "idle_evaluation_window_minutes": 120,
+                "idle_cpu_threshold_percent": 5.0,
+                "idle_network_threshold_kbps": 10.0,
+                "grace_period_minutes": 10,
+                "auto_stop_on_grace_expiry": True
             }
         }
         try:
@@ -728,16 +733,25 @@ class FinOpsNotificationEngine:
         """Creates an interactive Slack Block Kit alert for scheduled power stop grace periods with live actions."""
         job_id = job.get("id", "job-unknown")
         inst_id = job.get("instance_id", "i-unknown")
-        reason = job.get("reason", "Scheduled non-production evening shutdown")
+        reason = job.get("reason", "Sustained idle inactivity detected")
         inst_name = (instance_details or {}).get("name", inst_id)
         api_url = cls.get_api_base_url()
+        cpu_val = (instance_details or {}).get("cpu_observed")
+        net_val = (instance_details or {}).get("network_observed_kbps")
+        win_mins = (instance_details or {}).get("window_minutes", 120)
+        grace_mins = (instance_details or {}).get("grace_period_minutes", 10)
+        monthly_waste = (instance_details or {}).get("monthly_waste")
+
+        stats_line = ""
+        if cpu_val is not None:
+            stats_line = f"\n*Observed CPU:* `{cpu_val}%` · *Network I/O:* `{net_val or 0.0} KB/s` (Idle window: {win_mins // 60}h)"
 
         blocks = [
             {
                 "type": "header",
                 "text": {
                     "type": "plain_text",
-                    "text": f"⏳ [GRACE PERIOD] Scheduled Instance Shutdown in 10 Minutes",
+                    "text": f"⏳ [GRACE PERIOD] Idle Server Shutdown in {grace_mins} Minutes",
                     "emoji": True
                 }
             },
@@ -745,16 +759,16 @@ class FinOpsNotificationEngine:
                 "type": "section",
                 "fields": [
                     {"type": "mrkdwn", "text": f"*Instance:*\n`{inst_id}` ({inst_name})"},
-                    {"type": "mrkdwn", "text": f"*Action:*\n`STOP_INSTANCE`"},
-                    {"type": "mrkdwn", "text": f"*Grace Period:*\n*10 Minutes Remaining*"},
-                    {"type": "mrkdwn", "text": f"*Trigger Reason:*\n{reason}"}
+                    {"type": "mrkdwn", "text": f"*Action:*\n`SAFE_STOP_INSTANCE`"},
+                    {"type": "mrkdwn", "text": f"*Grace Period:*\n*{grace_mins} Minutes Remaining*"},
+                    {"type": "mrkdwn", "text": f"*Recoverable Spend:*\n*${monthly_waste or 30.40:.2f}/month*"}
                 ]
             },
             {
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": "Are you currently using this instance? Click *Keep Running* to extend by 2 hours, or *Stop Now* to execute immediate shutdown."
+                    "text": f"No active workload detected across CPU & Network I/O for the last {win_mins} minutes.{stats_line}\n\n*Choose an action below:* Click *Keep Running* to extend workload by 2 hours, or *Stop Now* to trigger immediate pre-execution sandbox shutdown."
                 }
             },
             {"type": "divider"},

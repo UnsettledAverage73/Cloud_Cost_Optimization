@@ -50,12 +50,18 @@ export function SettingsView({
     on_grace_period: true,
     on_sla_breach: true,
     on_gitops_pr: true,
+    idle_evaluation_window_minutes: 120,
+    idle_cpu_threshold_percent: 5.0,
+    idle_network_threshold_kbps: 10.0,
+    grace_period_minutes: 10,
+    auto_stop_on_grace_expiry: true,
   })
   const [deliveryHistory, setDeliveryHistory] = useState<any[]>([])
   const [loadingHistory, setLoadingHistory] = useState(false)
   const [loaded, setLoaded] = useState(false)
   const [saving, setSaving] = useState(false)
   const [testingChannel, setTestingChannel] = useState<string | null>(null)
+  const [verifyingActions, setVerifyingActions] = useState(false)
   const [testFeedback, setTestFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
   const fetchHistory = useCallback(async () => {
@@ -221,7 +227,10 @@ export function SettingsView({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          max_cpu_percent: 5.0,
+          window_minutes: Number(alertRules.idle_evaluation_window_minutes || 120),
+          cpu_threshold_percent: Number(alertRules.idle_cpu_threshold_percent || 5.0),
+          network_threshold_kbps: Number(alertRules.idle_network_threshold_kbps || 10.0),
+          grace_period_minutes: Number(alertRules.grace_period_minutes || 10),
           webhook_url: slackWebhookUrl || undefined,
           channel: slackChannel || undefined,
         }),
@@ -230,12 +239,17 @@ export function SettingsView({
       if (data?.dispatched) {
         setTestFeedback({
           type: 'success',
-          message: `🚨 Real-time alert dispatched to ${data.destination || 'Slack'}! Detected low CPU (${data.cpu_utilization}%) on ${data.instance_name || data.instance_id} ($${data.monthly_waste}/mo recoverable waste).`,
+          message: `🚨 Real-time alert dispatched to ${data.destination || 'Slack'}! Detected low CPU (${data.cpu_utilization}%) & Network (${data.network_kbps} KB/s) on ${data.instance_name || data.instance_id}. 10-minute grace period active.`,
+        })
+      } else if (data?.idle_nodes_detected > 0) {
+        setTestFeedback({
+          type: 'success',
+          message: `⏳ Sustained idle detected on ${data.idle_nodes_detected} instance(s). 10-min grace period registered. (Slack webhook delivery: ${data.dispatched ? 'Delivered' : 'Check Slack credentials'})`,
         })
       } else {
         setTestFeedback({
-          type: 'error',
-          message: `⚠️ Idle instance detected (${data.instance_id || 'unassigned-instance'}, CPU: ${data.cpu_utilization ?? 0.4}%), but Slack dispatch failed. Please verify your Slack Webhook URL or Bot Token.`,
+          type: 'success',
+          message: `✅ Fleet scan completed: No instances met the 2-hour continuous idle threshold (<${alertRules.idle_cpu_threshold_percent}% CPU, <${alertRules.idle_network_threshold_kbps} KB/s). Workloads are actively running!`,
         })
       }
       fetchHistory()
@@ -248,6 +262,42 @@ export function SettingsView({
       setTriggeringIdle(false)
     }
   }
+
+  const verifySlackActions = async () => {
+    setVerifyingActions(true)
+    setTestFeedback(null)
+    try {
+      const res = await fetch(apiUrl('/api/v2/notifications/slack/verify-actions'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          instance_id: 'i-09f81a2b3c4d5e6f7',
+          dispatch_real_alert: Boolean(slackWebhookUrl || slackBotToken),
+        }),
+      })
+      const data = await res.json()
+      if (data?.action_pipeline_test?.actions_functional) {
+        setTestFeedback({
+          type: 'success',
+          message: `✅ Slack Interactive Action Pipeline Verified! Interactive button callbacks ('Keep Running +2h' & 'Stop Now') successfully processed by SchedulerEngine without mockups. Target channel: #${data?.connectivity?.target_channel || slackChannel}.`,
+        })
+      } else {
+        setTestFeedback({
+          type: 'error',
+          message: `⚠️ Action verification received unexpected state. Check scheduler engine logs.`,
+        })
+      }
+      fetchHistory()
+    } catch (err: any) {
+      setTestFeedback({
+        type: 'error',
+        message: `❌ Action verification failed: ${err?.message || err}`,
+      })
+    } finally {
+      setVerifyingActions(false)
+    }
+  }
+
 
   return (
     <>
@@ -417,6 +467,90 @@ export function SettingsView({
                   <span>Weekly / Scheduled Batch Digests</span>
                 </label>
               </div>
+
+              {/* Advanced Workload Idle Time & Threshold Controls */}
+              <div className="mt-4 pt-3 border-t border-border space-y-3">
+                <div className="text-xs font-semibold text-foreground flex items-center justify-between">
+                  <span>⏱️ Workload Inactivity Auto-Stop & Alert Policies</span>
+                  <span className="text-[10px] text-muted-foreground font-normal">Dual-gated (CPU & Network I/O)</span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5">
+                  <div>
+                    <label className="text-[11px] text-muted-foreground block mb-1">Inactivity Window</label>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="number"
+                        min="15"
+                        max="720"
+                        value={alertRules.idle_evaluation_window_minutes || 120}
+                        onChange={(e) => setAlertRules({ ...alertRules, idle_evaluation_window_minutes: Number(e.target.value) })}
+                        className="h-8 text-xs font-mono border-border bg-background"
+                      />
+                      <span className="text-[11px] text-muted-foreground">mins</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-muted-foreground block mb-1">Max CPU Limit</label>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="number"
+                        min="1"
+                        max="50"
+                        step="0.5"
+                        value={alertRules.idle_cpu_threshold_percent || 5.0}
+                        onChange={(e) => setAlertRules({ ...alertRules, idle_cpu_threshold_percent: Number(e.target.value) })}
+                        className="h-8 text-xs font-mono border-border bg-background"
+                      />
+                      <span className="text-[11px] text-muted-foreground">%</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-muted-foreground block mb-1">Max Network I/O</label>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="number"
+                        min="1"
+                        max="1000"
+                        step="1"
+                        value={alertRules.idle_network_threshold_kbps || 10.0}
+                        onChange={(e) => setAlertRules({ ...alertRules, idle_network_threshold_kbps: Number(e.target.value) })}
+                        className="h-8 text-xs font-mono border-border bg-background"
+                      />
+                      <span className="text-[11px] text-muted-foreground">KB/s</span>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-muted-foreground block mb-1">Grace Period</label>
+                    <div className="flex items-center gap-1.5">
+                      <Input
+                        type="number"
+                        min="1"
+                        max="60"
+                        value={alertRules.grace_period_minutes || 10}
+                        onChange={(e) => setAlertRules({ ...alertRules, grace_period_minutes: Number(e.target.value) })}
+                        className="h-8 text-xs font-mono border-border bg-background"
+                      />
+                      <span className="text-[11px] text-muted-foreground">mins</span>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={alertRules.auto_stop_on_grace_expiry ?? true}
+                      onChange={(e) => setAlertRules({ ...alertRules, auto_stop_on_grace_expiry: e.target.checked })}
+                      className="rounded border-border bg-background accent-sky-600 dark:accent-sky-400"
+                    />
+                    <span>Automatically execute safe shutdown if operator does not click 'Keep Running' before grace period expires</span>
+                  </label>
+                </div>
+              </div>
             </div>
 
             {testFeedback && (
@@ -444,7 +578,18 @@ export function SettingsView({
                 disabled={testingChannel !== null}
               >
                 {testingChannel === 'slack' ? <Loader2 className="mr-1 size-3 animate-spin" /> : <Send className="mr-1 size-3" />}
-                Test Slack
+                Test Slack Ping
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-border bg-card text-xs hover:bg-muted text-foreground font-semibold"
+                onClick={verifySlackActions}
+                disabled={verifyingActions}
+                title="Verify that Slack interactive buttons ('Keep Running' & 'Stop Now') execute state changes in the platform"
+              >
+                {verifyingActions ? <Loader2 className="mr-1 size-3 animate-spin" /> : <Zap className="mr-1 size-3 text-sky-500" />}
+                Verify Slack Actions
               </Button>
               <Button
                 variant="outline"
@@ -452,10 +597,10 @@ export function SettingsView({
                 className="border-border bg-card text-xs hover:bg-muted text-foreground font-medium"
                 onClick={triggerIdleAlert}
                 disabled={triggeringIdle}
-                title="Scan connected AWS EC2 instances for low CPU utilization and dispatch real-time Block Kit card to Slack"
+                title="Scan connected AWS EC2 instances for 2-hour idle CPU & Network and start 10-minute grace period"
               >
-                {triggeringIdle ? <Loader2 className="mr-1 size-3 animate-spin" /> : <Zap className="mr-1 size-3 text-foreground" />}
-                Scan Live CPU & Alert Slack
+                {triggeringIdle ? <Loader2 className="mr-1 size-3 animate-spin" /> : <Zap className="mr-1 size-3 text-amber-500" />}
+                Run 2h Inactivity Scan
               </Button>
               <Button
                 variant="outline"

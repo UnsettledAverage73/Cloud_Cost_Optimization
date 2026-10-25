@@ -37,6 +37,7 @@ try:
     from services.notification_engine import notification_engine
     from engines.finops_analyzer import FinOpsAnalyzer
     from core.state import resolve_active_inventory
+    from remediation.sandbox_engine import sandbox_engine, ACTIVE_SIMULATIONS
 except ImportError:
     from backend.microservices.shared_state import (
         _db, _build_aws_session, revoked_security_groups, _persist_state
@@ -52,6 +53,7 @@ except ImportError:
     from backend.services.notification_engine import notification_engine
     from backend.engines.finops_analyzer import FinOpsAnalyzer
     from backend.core.state import resolve_active_inventory
+    from backend.remediation.sandbox_engine import sandbox_engine, ACTIVE_SIMULATIONS
 
 router = APIRouter(tags=["Remediation & GitOps Microservice"])
 
@@ -190,6 +192,15 @@ async def execute_remediation_action(payload: dict):
 
     if not dry_run and result.get("status") == "success":
         mark_optimization_applied(f"rec-{action}-{resource_id}", applied=True)
+        try:
+            from core.metrics import record_remediation_metric
+            record_remediation_metric(action, environment="production")
+        except Exception:
+            try:
+                from backend.core.metrics import record_remediation_metric
+                record_remediation_metric(action, environment="production")
+            except Exception:
+                pass
 
     return result
 
@@ -197,6 +208,126 @@ async def execute_remediation_action(payload: dict):
 @router.get("/api/v1/remediate/audit")
 async def get_remediation_audit(limit: int = 50):
     return {"audit_logs": get_remediation_audit_logs(limit=limit)}
+
+
+# =========================================================================
+# 1B. PRE-EXECUTION SANDBOX SIMULATION & DIRECT ACTION ENGINE
+# =========================================================================
+
+@router.post("/api/v2/remediation/sandbox-simulate")
+async def simulate_remediation_in_sandbox(payload: dict):
+    """
+    Executes a non-destructive 5-layer Pre-Execution Sandbox Simulation before modifying cloud assets:
+    1. Identity & Environment Guardrails (Production protection, tags, freeze windows)
+    2. In-Guest & Session Telemetry (Active SSH, AWS SSM, interactive terminals)
+    3. Cloud Topology & Blast Radius (ASG membership, ALB sole target)
+    4. Storage & Consistency Safety (Pending backups, EBS snapshot planning)
+    5. Native Cloud Provider Dry-Run (AWS ec2:StopInstances with DryRun=True)
+    """
+    resource_id = payload.get("resource_id") or payload.get("instance_id") or payload.get("target_id")
+    if not resource_id:
+        raise HTTPException(status_code=400, detail="resource_id is required")
+
+    action = payload.get("action", "stop_instance")
+    allow_force = payload.get("allow_force", False) or payload.get("force", False)
+    tags = payload.get("tags", {})
+    extra_params = payload.get("extra_params", {})
+
+    session = _build_aws_session()
+    receipt = await sandbox_engine.simulate_action(
+        resource_id=resource_id,
+        action=action,
+        allow_force=allow_force,
+        session=session,
+        tags=tags,
+        extra_params=extra_params
+    )
+    return receipt
+
+
+@router.post("/api/v2/remediation/execute-action")
+async def execute_remediation_action_v2(payload: dict):
+    """
+    Direct live action execution:
+    Executes live atomic server power-off, volume safety snapshotting, metadata tagging,
+    and automatically initiates a 60-minute canary SLA watchdog.
+    """
+    resource_id = payload.get("resource_id") or payload.get("instance_id") or payload.get("target_id")
+    if not resource_id:
+        raise HTTPException(status_code=400, detail="resource_id is required")
+
+    action = payload.get("action", "stop_instance")
+    allow_force = payload.get("allow_force", False) or payload.get("force", False)
+    simulation_id = payload.get("simulation_id")
+    initiator = payload.get("initiator", "admin@cloudpulse.io")
+    tags = payload.get("tags", {})
+    extra_params = payload.get("extra_params", {})
+
+    session = _build_aws_session()
+    result = await sandbox_engine.execute_action(
+        resource_id=resource_id,
+        action=action,
+        allow_force=allow_force,
+        simulation_id=simulation_id,
+        initiator=initiator,
+        session=session,
+        tags=tags,
+        extra_params=extra_params
+    )
+
+    if not result.get("success"):
+        raise HTTPException(status_code=400, detail=result)
+
+    # Record Prometheus metric
+    try:
+        from core.metrics import record_remediation_metric
+        record_remediation_metric(action, environment="production" if allow_force else "staging")
+    except Exception:
+        try:
+            from backend.core.metrics import record_remediation_metric
+            record_remediation_metric(action, environment="production" if allow_force else "staging")
+        except Exception:
+            pass
+
+    return result
+
+
+@router.post("/api/v2/remediation/rollback")
+async def rollback_remediation_action(payload: dict):
+    """
+    Rolls back a prior remediation action (e.g., restarts a stopped instance to running state).
+    """
+    resource_id = payload.get("resource_id") or payload.get("instance_id")
+    if not resource_id:
+        raise HTTPException(status_code=400, detail="resource_id is required")
+
+    reason = payload.get("reason", "Operator manual rollback")
+    session = _build_aws_session()
+    result = await sandbox_engine.rollback_action(
+        resource_id=resource_id,
+        reason=reason,
+        session=session
+    )
+    return result
+
+
+@router.get("/api/v2/remediation/canary-status/{resource_id}")
+async def get_canary_watchdog_status(resource_id: str):
+    """
+    Returns live 60-minute post-remediation SLA watchdog status and rollback readiness.
+    """
+    return sandbox_engine.get_canary_status(resource_id)
+
+
+@router.get("/api/v2/remediation/simulations/{simulation_id}")
+async def get_simulation_receipt(simulation_id: str):
+    """
+    Retrieves a cached simulation receipt by its simulation_id.
+    """
+    receipt = ACTIVE_SIMULATIONS.get(simulation_id)
+    if not receipt:
+        raise HTTPException(status_code=404, detail="Simulation ID not found or expired")
+    return receipt
 
 
 # =========================================================================

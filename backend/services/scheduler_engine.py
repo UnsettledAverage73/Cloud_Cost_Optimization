@@ -518,12 +518,48 @@ class SchedulerEngine:
     # Asynchronous Loop Worker
     # -------------------------------------------------------------
     async def run_scheduler_tick(self, session=None, dry_run: bool = False):
-        """Single tick of the background scheduler (evaluates and processes due jobs)."""
+        """
+        Single tick of the background scheduler:
+        1. Evaluates wall-clock schedules (START, PREWARM, STOP).
+        2. Scans for 2-hour idle instances and triggers 10-minute grace period warnings.
+        3. Checks pending and expired NOTIFYING jobs for automatic execution.
+        """
+        # 1. Wall-clock scheduled evaluations
         new_jobs = self.evaluate_schedules()
         for job in new_jobs:
             self._record_job(job)
             if job["status"] == "PENDING":
                 await self.process_job(job, session=session, dry_run=dry_run)
+
+        # 2. Automated Idle Detection & 10-minute Grace Period trigger
+        try:
+            try:
+                from services.idle_detector import idle_workload_detector
+            except ImportError:
+                from backend.services.idle_detector import idle_workload_detector
+            await idle_workload_detector.scan_fleet_and_trigger_grace(auto_dispatch_slack=True)
+        except Exception as idle_err:
+            logger.debug(f"Idle scan tick note: {idle_err}")
+
+        # 3. Check for expired NOTIFYING jobs (Grace period countdown finished)
+        now_utc = datetime.now(timezone.utc)
+        for job in list(self._memory_jobs):
+            if job.get("status") == "NOTIFYING":
+                expires_str = job.get("execution_details", {}).get("expires_at")
+                if not expires_str and job.get("scheduled_at"):
+                    expires_str = job.get("scheduled_at")
+                if expires_str:
+                    try:
+                        exp_dt = datetime.fromisoformat(expires_str.replace("Z", "+00:00"))
+                        if now_utc >= exp_dt:
+                            logger.info(f"Grace period expired for job {job.get('id')} on {job.get('instance_id')}. Transitioning to PENDING execution.")
+                            job["status"] = "PENDING"
+                            job["reason"] = "10-minute operator grace period expired with no override. Executing automated shutdown."
+                            self._record_job(job)
+                            await self.process_job(job, session=session, dry_run=dry_run)
+                    except Exception as parse_err:
+                        logger.debug(f"Grace expiry check note: {parse_err}")
+
 
     async def _worker_loop(self):
         logger.info("OptiScale Scheduling background loop started.")

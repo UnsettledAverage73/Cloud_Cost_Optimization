@@ -5,7 +5,7 @@ import {
   Server, Copy, Check, ExternalLink, Cpu, Layers, HardDrive,
   Network, ShieldAlert, ShieldCheck, Clock, Lock, Sparkles,
   Zap, AlertTriangle, ArrowUpRight, Terminal, RefreshCw, Loader2,
-  CheckCircle2, X, Globe, FileCode2, Maximize2, Minimize2
+  CheckCircle2, X, Globe, FileCode2, Maximize2, Minimize2, PowerOff
 } from 'lucide-react';
 import {
   Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription
@@ -15,6 +15,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { Ec2MonitoringGrid } from './Ec2MonitoringGrid';
+import { SandboxSimulateModal } from './modals/SandboxSimulateModal';
 
 interface InstanceDetailDrawerProps {
   open: boolean;
@@ -69,6 +70,7 @@ export function InstanceDetailDrawer({
   const [feedback, setFeedback] = useState<string | null>(null);
   const [prTriggering, setPrTriggering] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
+  const [stopModalOpen, setStopModalOpen] = useState(false);
 
   const instance = nodeDetail || node;
   if (!instance) return null;
@@ -267,6 +269,19 @@ export function InstanceDetailDrawer({
                 {prTriggering ? <Loader2 className="size-3 mr-1.5 animate-spin" /> : <FileCode2 className="size-3 mr-1.5" />}
                 1-Click GitOps PR
               </Button>
+
+              {state === 'running' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setStopModalOpen(true)}
+                  className="h-7 text-xs border-rose-500/30 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20 font-semibold"
+                  title="Simulate 5-layer safety and stop idle server"
+                >
+                  <PowerOff className="size-3 mr-1.5 text-rose-600 dark:text-rose-400" />
+                  Sandbox Stop
+                </Button>
+              )}
 
               <Button
                 variant="outline"
@@ -653,6 +668,18 @@ export function InstanceDetailDrawer({
           </div>
         </div>
       </SheetContent>
+
+      <SandboxSimulateModal
+        open={stopModalOpen}
+        onOpenChange={setStopModalOpen}
+        resourceId={instanceId}
+        resourceName={instanceName}
+        instanceType={instanceType}
+        apiUrl={apiUrl}
+        onSuccess={() => {
+          setFeedback(`Pre-execution sandbox safely enacted shutdown for ${instanceId}. SLA canary watchdog active.`);
+        }}
+      />
     </Sheet>
   );
 }

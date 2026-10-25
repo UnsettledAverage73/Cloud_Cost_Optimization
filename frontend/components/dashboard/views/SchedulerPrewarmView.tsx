@@ -507,6 +507,63 @@ export function SchedulerPrewarmView({ currency = 'USD', apiUrl, nodes = [] }: a
         />
       </div>
 
+      {/* ACTIVE 10-MINUTE GRACE PERIOD WARNINGS BANNER */}
+      {jobs.filter((j: any) => j.status === 'NOTIFYING').length > 0 && (
+        <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-4 space-y-3 shadow-sm">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="relative flex size-3">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75" />
+                <span className="relative inline-flex rounded-full size-3 bg-amber-500" />
+              </span>
+              <span className="text-sm font-bold text-amber-800 dark:text-amber-200">
+                Active 10-Minute Pre-Stop Grace Period ({jobs.filter((j: any) => j.status === 'NOTIFYING').length} instances pending shutdown)
+              </span>
+            </div>
+            <Badge variant="outline" className="border-amber-500/40 bg-card text-amber-700 dark:text-amber-300 font-mono text-xs">
+              Slack Alert Dispatched
+            </Badge>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {jobs.filter((j: any) => j.status === 'NOTIFYING').map((nj: any) => (
+              <div key={nj.id} className="p-3 rounded-lg border border-border bg-card/90 flex flex-col justify-between gap-2.5">
+                <div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-mono text-xs font-bold text-foreground">{nj.instance_id}</span>
+                    <Badge variant="outline" className="border-amber-500/30 text-amber-600 dark:text-amber-400 text-[10px] animate-pulse">
+                      10m Grace Countdown
+                    </Badge>
+                  </div>
+                  <p className="text-xs text-muted-foreground mt-1 line-clamp-2">
+                    {nj.reason || 'Sustained idle inactivity detected across CPU & Network I/O.'}
+                  </p>
+                </div>
+
+                <div className="flex items-center justify-end gap-2 pt-2 border-t border-border/60">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleOverride(nj.id, 'KEEP_RUNNING', 2)}
+                    className="h-7 text-xs border-sky-500/40 text-sky-700 dark:text-sky-300 bg-sky-500/10 hover:bg-sky-500/20 font-semibold"
+                  >
+                    ⏳ Keep Running (+2h)
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleOverride(nj.id, 'STOP_NOW')}
+                    className="h-7 text-xs border-rose-500/40 text-rose-700 dark:text-rose-300 bg-rose-500/10 hover:bg-rose-500/20 font-semibold"
+                  >
+                    ⚡ Stop Now
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Tab Navigation */}
       <div className="flex items-center justify-between border-b border-border pb-3">
         <div className="flex items-center gap-2">
