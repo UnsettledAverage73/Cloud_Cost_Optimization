@@ -2,8 +2,7 @@
 
 import { memo } from 'react'
 import { Card, CardContent } from '@/components/ui/card'
-import { ArrowUpRight, HelpCircle } from 'lucide-react'
-import { FeatureExplainer } from '@/components/ui/feature-explainer'
+import { ArrowUpRight } from 'lucide-react'
 import type { MetricCardProps } from '@/types/dashboard'
 
 export const MetricCard = memo(function MetricCard({
@@ -12,10 +11,8 @@ export const MetricCard = memo(function MetricCard({
   value,
   detail,
   trend,
-  featureKey,
-  explainer,
 }: MetricCardProps) {
-  const cardContent = (
+  return (
     <Card className="group relative overflow-hidden rounded-xl border border-border bg-card transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] hover:border-foreground/40 hover:-translate-y-0.5 hover:shadow-lg">
       <CardContent className="p-4 sm:p-5">
         <div className="flex items-start justify-between">
@@ -23,11 +20,6 @@ export const MetricCard = memo(function MetricCard({
             <Icon className="size-4 sm:size-5" />
           </div>
           <div className="flex items-center gap-1.5">
-            {(featureKey || explainer) && (
-              <span className="opacity-0 group-hover:opacity-100 transition-opacity duration-150 text-muted-foreground hover:text-foreground">
-                <HelpCircle className="size-3.5" />
-              </span>
-            )}
             {trend && (
               <span className="flex items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] sm:text-xs font-semibold text-foreground">
                 <ArrowUpRight className="size-3" />{trend}
@@ -43,23 +35,4 @@ export const MetricCard = memo(function MetricCard({
       </CardContent>
     </Card>
   )
-
-  if (featureKey || explainer) {
-    return (
-      <FeatureExplainer
-        featureKey={featureKey}
-        title={explainer?.title}
-        description={explainer?.description}
-        impact={explainer?.impact}
-        tip={explainer?.tip}
-        placement="top"
-        className="w-full text-left block"
-      >
-        {cardContent}
-      </FeatureExplainer>
-    )
-  }
-
-  return cardContent
 })
-

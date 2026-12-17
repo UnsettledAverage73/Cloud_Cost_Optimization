@@ -14,7 +14,6 @@ import {
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { FeatureExplainer } from '@/components/ui/feature-explainer'
 import { NAVIGATION_ITEMS, connectionKey } from '@/lib/constants'
 import { useDashboardStore } from '@/stores/useDashboardStore'
 import { useOptimisticToast } from '@/components/ui/optimistic-toast'
@@ -110,7 +109,6 @@ export const DashboardHeader = memo(function DashboardHeader({
       <div className="flex items-center gap-1.5 sm:gap-2">
         {/* Connected Account Switcher */}
         {isConnected && (
-          <FeatureExplainer featureKey="control-account-selector" placement="bottom">
             <Select
               value={selectedAccountKey || connectionKey(connectionState)}
               onValueChange={(val) => {
@@ -158,11 +156,9 @@ export const DashboardHeader = memo(function DashboardHeader({
                 </SelectItem>
               </SelectContent>
             </Select>
-          </FeatureExplainer>
         )}
 
         {/* Provider Filter */}
-        <FeatureExplainer featureKey="control-provider-filter" placement="bottom">
           <Select
             value={provider}
             onValueChange={(val) => {
@@ -188,10 +184,8 @@ export const DashboardHeader = memo(function DashboardHeader({
               <SelectItem value="azure">Azure</SelectItem>
             </SelectContent>
           </Select>
-        </FeatureExplainer>
 
         {/* Currency Switcher */}
-        <FeatureExplainer featureKey="control-currency-switcher" placement="bottom">
           <Select
             value={currency}
             onValueChange={(val) => {
@@ -215,7 +209,6 @@ export const DashboardHeader = memo(function DashboardHeader({
               <SelectItem value="INR">INR (₹ Lakhs)</SelectItem>
             </SelectContent>
           </Select>
-        </FeatureExplainer>
 
         {/* Mobile Currency Toggle Button */}
         <Button
@@ -314,7 +307,6 @@ export const DashboardHeader = memo(function DashboardHeader({
         </Button>
 
         {/* Connect Account Primary CTA */}
-        <FeatureExplainer featureKey="control-connect-account" placement="bottom">
           <Button
             size="sm"
             onClick={onOpenConnect}
@@ -325,7 +317,6 @@ export const DashboardHeader = memo(function DashboardHeader({
             <span className="hidden sm:inline ml-1">Connect Account</span>
             <span className="sm:hidden ml-1">Connect</span>
           </Button>
-        </FeatureExplainer>
       </div>
     </header>
   )

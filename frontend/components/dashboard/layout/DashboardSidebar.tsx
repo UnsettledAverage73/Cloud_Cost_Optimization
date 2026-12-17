@@ -2,7 +2,6 @@
 
 import React, { memo } from 'react'
 import { CloudCog } from 'lucide-react'
-import { FeatureExplainer } from '@/components/ui/feature-explainer'
 import { NAVIGATION_ITEMS } from '@/lib/constants'
 import { useDashboardStore } from '@/stores/useDashboardStore'
 import type { ViewType } from '@/types/dashboard'
@@ -43,13 +42,8 @@ export const DashboardSidebar = memo(function DashboardSidebar() {
           const Icon = item.icon
           const isActive = view === item.id
           return (
-            <FeatureExplainer
-              key={item.id}
-              featureKey={`nav-${item.id}`}
-              placement="right"
-              className="w-full block"
-            >
               <button
+                key={item.id}
                 type="button"
                 onClick={() => setView(item.id)}
                 aria-current={isActive ? 'page' : undefined}
@@ -71,7 +65,6 @@ export const DashboardSidebar = memo(function DashboardSidebar() {
                   </span>
                 )}
               </button>
-            </FeatureExplainer>
           )
         })}
       </nav>

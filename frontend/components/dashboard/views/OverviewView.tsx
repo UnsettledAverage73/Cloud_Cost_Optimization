@@ -35,8 +35,6 @@ import type {
   ViewType,
 } from '@/types/dashboard'
 
-import { FeatureExplainer } from '@/components/ui/feature-explainer'
-
 interface OverviewViewProps {
   accessMode?: string
   setView: (view: ViewType) => void
@@ -195,7 +193,6 @@ export function OverviewView({
         status={<SectionStatusBadge status={sectionStatus} />}
         action={
           <div className="flex flex-wrap items-center gap-2">
-            <FeatureExplainer featureKey="control-pov-audit" placement="bottom">
               <Button
                 variant="outline"
                 className="border-border bg-card text-foreground hover:bg-muted font-medium transition-all duration-150"
@@ -203,8 +200,6 @@ export function OverviewView({
               >
                 <FileText className="mr-2 size-4 text-foreground" />Executive PoV Audit
               </Button>
-            </FeatureExplainer>
-            <FeatureExplainer featureKey="action-savings-view" placement="bottom">
               <Button
                 variant="outline"
                 onClick={() => setView('optimization')}
@@ -212,7 +207,6 @@ export function OverviewView({
               >
                 <Sparkles className="mr-1.5 size-4 text-foreground" />View savings opportunities
               </Button>
-            </FeatureExplainer>
           </div>
         }
       />
