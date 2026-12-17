@@ -1,12 +1,16 @@
 'use client'
 
 import { useState } from 'react'
-import { Activity, Server } from 'lucide-react'
+import { Activity, Flame, Server } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { EmptyState, ChartSkeleton } from '@/components/empty-state'
 import { SectionTitle, SectionStatusBadge, Ec2MonitoringGrid } from '@/components/dashboard'
+import { InstanceHeatmapPanel, InstanceMiniHeatmapStrip } from '@/components/dashboard/InstanceHeatmapPanel'
+import { getNodeDepartment, getNodeOsDistro } from '@/lib/categorization'
+import type { HeatmapMetricKey } from '@/lib/heatmap'
 import { ChartTooltip } from '@/components/dashboard/ChartTooltip'
 import {
   Bar,
@@ -42,6 +46,7 @@ export function TelemetryView({
 }: TelemetryViewProps) {
   const nodeList = Array.isArray(nodes) ? nodes : []
   const [selectedInstId, setSelectedInstId] = useState<string>(nodeList[0]?.instance_id || '')
+  const [fleetMetric, setFleetMetric] = useState<HeatmapMetricKey>('cpu')
   const activeNode = nodeList.find((n: any) => n.instance_id === selectedInstId) || nodeList[0]
 
   return (
@@ -89,13 +94,79 @@ export function TelemetryView({
           </p>
         </Card>
       ) : (
-        /* 8-Card Real-Time Live Monitoring Grid */
-        <Ec2MonitoringGrid
-          instanceId={selectedInstId || nodeList[0]?.instance_id}
-          instanceName={activeNode?.name || 'EC2 Instance'}
-          instanceType={(activeNode as any)?.instance_type || (activeNode as any)?.type || 't3.micro'}
-          apiUrl={apiUrl}
-        />
+        /* 8-Card Real-Time Live Monitoring Grid + Per-Instance Heatmap */
+        <div className="space-y-6">
+          <Ec2MonitoringGrid
+            instanceId={selectedInstId || nodeList[0]?.instance_id}
+            instanceName={activeNode?.name || 'EC2 Instance'}
+            instanceType={(activeNode as any)?.instance_type || (activeNode as any)?.type || 't3.micro'}
+            apiUrl={apiUrl}
+          />
+          {activeNode && (
+            <InstanceHeatmapPanel node={activeNode} apiUrl={apiUrl} />
+          )}
+
+          {/* Per-Instance 24h Fleet Heatmap Matrix */}
+          <Card className="border-border bg-card shadow-xs">
+            <CardHeader className="pb-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+              <div>
+                <CardTitle className="text-sm font-semibold flex items-center gap-2">
+                  <Flame className="size-4 text-amber-500" />
+                  Per-Instance 24h Thermal Matrix ({nodeList.length} instances)
+                </CardTitle>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Click any instance row to load its full 7-day × 24-hour utilization heatmap above.
+                </p>
+              </div>
+              <div className="flex items-center rounded-lg border border-border bg-muted/50 p-0.5">
+                {(['cpu', 'mem', 'disk', 'net_mb'] as HeatmapMetricKey[]).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setFleetMetric(m)}
+                    className={`px-2 py-1 rounded text-[11px] font-medium transition-colors ${
+                      fleetMetric === m
+                        ? 'bg-sky-600 text-white shadow-xs'
+                        : 'text-muted-foreground hover:text-foreground'
+                    }`}
+                  >
+                    {m === 'net_mb' ? 'Network' : m.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </CardHeader>
+            <CardContent className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {nodeList.slice(0, 24).map((n) => {
+                const isSelected = (activeNode?.instance_id || '') === n.instance_id
+                return (
+                  <button
+                    key={n.instance_id}
+                    type="button"
+                    onClick={() => setSelectedInstId(n.instance_id)}
+                    className={`text-left rounded-lg border p-2.5 transition-colors ${
+                      isSelected
+                        ? 'border-sky-500 bg-sky-500/10'
+                        : 'border-border bg-muted/20 hover:bg-muted/40'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 mb-1.5">
+                      <div className="min-w-0">
+                        <div className="text-xs font-semibold truncate">{n.name || n.instance_id}</div>
+                        <div className="text-[10px] font-mono text-muted-foreground truncate">
+                          {n.instance_id} · {getNodeDepartment(n)} · {getNodeOsDistro(n)}
+                        </div>
+                      </div>
+                      <Badge variant="outline" className="text-[10px] shrink-0 capitalize">
+                        {n.state || 'running'}
+                      </Badge>
+                    </div>
+                    <InstanceMiniHeatmapStrip node={n} metric={fleetMetric} />
+                  </button>
+                )
+              })}
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {/* Fleet-Wide Aggregated Signals */}

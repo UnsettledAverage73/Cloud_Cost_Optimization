@@ -1,5 +1,5 @@
-from pydantic import BaseModel, Field, ConfigDict
-from typing import List, Optional
+from pydantic import BaseModel, Field, ConfigDict, field_validator
+from typing import List, Optional, Literal
 
 # --- INGESTION & RESOURCE SCHEMAS ---
 class NodeSchema(BaseModel):
@@ -10,6 +10,16 @@ class NodeSchema(BaseModel):
     instance_type: Optional[str] = None
     state: str
     platform: Optional[str] = "linux"
+    os_family: Optional[str] = "linux"
+    os_distro: Optional[str] = "Linux/UNIX"
+    platform_details: Optional[str] = None
+    department: Optional[str] = "Unassigned"
+    team: Optional[str] = "unallocated"
+    role_group: Optional[str] = "Unassigned"
+    environment: Optional[str] = "production"
+    workload: Optional[str] = None
+    aws_group_source: Optional[str] = None
+    tag_compliant: Optional[bool] = None
     architecture: Optional[str] = "x86_64"
     availability_zone: Optional[str] = "us-east-1a"
     region: Optional[str] = "us-east-1"
@@ -60,12 +70,57 @@ class IngestionPayload(BaseModel):
     telemetry: List[TelemetryPointSchema]
 
 # --- CONNECT CLOUD CREDENTIALS SCHEMA ---
+AuthMethodType = Literal["iam_role", "keys", "learner_lab", "sso", "builder_id"]
+
+
 class CloudConnectRequest(BaseModel):
-    provider: str  # "AWS", "GCP", or "Azure"
-    account_name: str
-    auth_method: str = "keys"  # "keys", "learner_lab", or "iam_role"
+    provider: str = "AWS"  # "AWS", "GCP", or "Azure"
+    account_name: str = "AWS Account"
+    auth_method: AuthMethodType = "keys"
     access_key: Optional[str] = None
     secret_key: Optional[str] = None
-    session_token: Optional[str] = None  # Added for AWS Learner Lab / STS
+    session_token: Optional[str] = None  # Added for AWS Learner Lab / STS / SSO
     role_arn: Optional[str] = None
+    external_id: Optional[str] = None
     region: str = "us-east-1"
+    sso_start_url: Optional[str] = None
+    sso_region: Optional[str] = None
+    sso_account_id: Optional[str] = None
+    sso_role_name: Optional[str] = None
+    free_tier_safe_mode: bool = True
+    include_all_regions: bool = True
+    enable_cost_explorer: bool = False
+
+    @field_validator("auth_method", mode="before")
+    @classmethod
+    def _normalize_auth_method(cls, v):
+        if isinstance(v, str):
+            return v.strip().lower()
+        return v
+
+
+class SSOStartRequest(BaseModel):
+    sso_start_url: str
+    sso_region: str = "us-east-1"
+
+
+class SSOPollRequest(BaseModel):
+    client_id: str
+    client_secret: str
+    device_code: str
+    sso_region: str = "us-east-1"
+
+
+class SSOConnectRequest(BaseModel):
+    account_name: str = "AWS Identity Center"
+    access_token: str
+    account_id: Optional[str] = None
+    sso_account_id: Optional[str] = None
+    role_name: Optional[str] = None
+    sso_role_name: Optional[str] = None
+    sso_start_url: Optional[str] = None
+    sso_region: str = "us-east-1"
+    region: str = "us-east-1"
+    free_tier_safe_mode: bool = True
+    include_all_regions: bool = True
+    enable_cost_explorer: bool = False

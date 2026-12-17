@@ -238,6 +238,11 @@ export default function Page() {
 
         const connection = data?.connection || {}
         const accounts = Array.isArray(data?.connected_accounts) ? data.connected_accounts : []
+        const resolvedAccountId =
+          connection.aws_account_id ||
+          connection.account_id ||
+          account.aws_account_id ||
+          account.account_id
         const profile = {
           provider: connection.provider || account.provider,
           account_name: connection.account_name || account.account_name,
@@ -252,9 +257,15 @@ export default function Page() {
           status: connection.status || 'success',
           message: connection.message || 'Switched AWS account',
           provider: profile.provider,
+          account_id: resolvedAccountId,
+          aws_account_id: resolvedAccountId,
           account_name: profile.account_name,
           region: profile.region,
           role_arn: profile.role_arn,
+          external_id: connection.external_id || account.external_id,
+          auth_method: profile.auth_method,
+          sso_start_url: connection.sso_start_url || account.sso_start_url,
+          sso_region: connection.sso_region || account.sso_region,
           access_mode: connection.access_mode || 'live',
           warning: connection.warning || '',
         })
@@ -345,14 +356,28 @@ export default function Page() {
             : Array.isArray(connection?.connected_accounts)
             ? connection.connected_accounts
             : []
+          const resolvedAccountId =
+            connection.aws_account_id ||
+            connection.account_id ||
+            payload?.aws_account_id ||
+            payload?.account_id
           setConnectionState({
             connected: Boolean(connection.connected ?? true),
             status: connection.status || 'success',
             message: connection.message || 'Success',
             provider: connection.provider || payload?.provider || 'AWS',
+            account_id: resolvedAccountId,
+            aws_account_id: resolvedAccountId,
             account_name: connection.account_name || payload?.account_name || '',
             region: connection.region || payload?.region || 'us-east-1',
             role_arn: connection.role_arn || payload?.role_arn,
+            external_id: connection.external_id || payload?.external_id,
+            auth_method: connection.auth_method || payload?.auth_method || 'iam_role',
+            sso_start_url: connection.sso_start_url || payload?.sso_start_url,
+            sso_region: connection.sso_region || payload?.sso_region,
+            free_tier_safe_mode: connection.free_tier_safe_mode ?? payload?.free_tier_safe_mode ?? true,
+            include_all_regions: connection.include_all_regions ?? payload?.include_all_regions ?? true,
+            enable_cost_explorer: connection.enable_cost_explorer ?? payload?.enable_cost_explorer ?? false,
             access_mode: connection.access_mode || payload?.access_mode || 'live',
             warning: connection.warning || payload?.warning || '',
           })
@@ -360,9 +385,15 @@ export default function Page() {
           const profile = {
             provider: connection.provider || payload?.provider || 'AWS',
             account_name: connection.account_name || payload?.account_name || '',
-            auth_method: connection.auth_method || payload?.auth_method || 'learner_lab',
+            auth_method: connection.auth_method || payload?.auth_method || 'iam_role',
             region: connection.region || payload?.region || 'us-east-1',
             role_arn: connection.role_arn || payload?.role_arn || '',
+            external_id: connection.external_id || payload?.external_id || '',
+            sso_start_url: connection.sso_start_url || payload?.sso_start_url || '',
+            sso_region: connection.sso_region || payload?.sso_region || '',
+            free_tier_safe_mode: connection.free_tier_safe_mode ?? payload?.free_tier_safe_mode ?? true,
+            include_all_regions: connection.include_all_regions ?? payload?.include_all_regions ?? true,
+            enable_cost_explorer: connection.enable_cost_explorer ?? payload?.enable_cost_explorer ?? false,
             connected_at: new Date().toISOString(),
           }
           setRememberedProfile(profile)

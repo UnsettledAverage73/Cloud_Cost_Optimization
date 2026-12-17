@@ -8,6 +8,7 @@ import os
 import sys
 import json
 import time
+import inspect
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Union
@@ -22,17 +23,21 @@ try:
     from core.state import REALTIME_STORE, get_realtime_store, resolve_active_inventory
     from schemas import CloudConnectRequest
     from collectors.orchestrator import AWSDataIngestionOrchestrator
+    from collectors.instance_categorizer import categorize_instance, summarize_categorized_nodes
     from engines.finops_analyzer import FinOpsAnalyzer
     from services.finops_agent import FinOpsAgent
     from services.notifier import FinOpsNotifier
+    from onboarding.assume_role import CrossAccountRoleManager
     from services.llm_engine import llm_engine
 except ImportError:
     from backend.core.state import REALTIME_STORE, get_realtime_store, resolve_active_inventory
     from backend.schemas import CloudConnectRequest
     from backend.collectors.orchestrator import AWSDataIngestionOrchestrator
+    from backend.collectors.instance_categorizer import categorize_instance, summarize_categorized_nodes
     from backend.engines.finops_analyzer import FinOpsAnalyzer
     from backend.services.finops_agent import FinOpsAgent
     from backend.services.notifier import FinOpsNotifier
+    from backend.onboarding.assume_role import CrossAccountRoleManager
     try:
         from backend.services.llm_engine import llm_engine
     except ImportError:
@@ -65,6 +70,7 @@ _INSTANCE_MONTHLY_RATES = {
 
 finops_agent = FinOpsAgent(data_store=REALTIME_STORE)
 finops_notifier = FinOpsNotifier()
+role_manager = CrossAccountRoleManager()
 
 
 def _db() -> Dict[str, Any]:
@@ -110,26 +116,48 @@ _load_persisted_state()
 
 
 def _connection_signature(payload: dict) -> tuple:
+    ak_tail = (payload.get("access_key") or payload.get("access_key_last4") or "").strip()[-4:]
     return (
         (payload.get("provider") or "").lower(),
         (payload.get("account_name") or "").strip().lower(),
         (payload.get("region") or "").strip().lower(),
         (payload.get("role_arn") or "").strip().lower(),
-        (payload.get("access_key") or "").strip()[-4:],
+        ak_tail,
     )
 
 
 def _public_connection_record(payload: dict) -> dict:
+    access_key = (payload.get("access_key") or "").strip()
+    secret_key = (payload.get("secret_key") or "").strip()
+    session_token = (payload.get("session_token") or "").strip()
+    access_key_last4 = payload.get("access_key_last4") or (access_key[-4:] if access_key else None)
+    secret_key_last4 = payload.get("secret_key_last4") or (secret_key[-4:] if len(secret_key) >= 4 else None)
+    session_token_last4 = payload.get("session_token_last4") or (session_token[-4:] if len(session_token) >= 4 else None)
+
     return {
         "provider": payload.get("provider"),
         "account_name": payload.get("account_name"),
         "auth_method": payload.get("auth_method"),
         "role_arn": payload.get("role_arn"),
+        "external_id_present": bool(payload.get("external_id")),
         "region": payload.get("region"),
+        "aws_account_id": payload.get("aws_account_id"),
+        "caller_arn": payload.get("caller_arn"),
+        "sso_start_url": payload.get("sso_start_url"),
+        "sso_region": payload.get("sso_region"),
+        "sso_account_id": payload.get("sso_account_id"),
+        "sso_role_name": payload.get("sso_role_name"),
+        "free_tier_safe_mode": payload.get("free_tier_safe_mode", True),
+        "include_all_regions": payload.get("include_all_regions", True),
+        "enable_cost_explorer": payload.get("enable_cost_explorer", False),
         "connected_at": payload.get("connected_at"),
         "active": payload.get("active", False),
-        "access_key_last4": payload.get("access_key_last4"),
-        "session_token_present": bool(payload.get("session_token")),
+        "access_key_last4": access_key_last4,
+        "access_key_masked": f"****{access_key_last4}" if access_key_last4 else None,
+        "secret_key_last4": secret_key_last4,
+        "secret_key_present": bool(secret_key or payload.get("secret_key_present")),
+        "session_token_last4": session_token_last4,
+        "session_token_present": bool(session_token or payload.get("session_token_present")),
     }
 
 
@@ -144,7 +172,16 @@ def _set_connection_mode(access_mode: str, warning: Optional[str] = None):
     _persist_state()
 
 
-def _save_active_credentials(credentials: CloudConnectRequest):
+def _save_active_credentials(
+    credentials: CloudConnectRequest,
+    aws_account_id: Optional[str] = None,
+    caller_arn: Optional[str] = None,
+):
+    global _last_live_refresh_time
+    access_key_last4 = (credentials.access_key or "").strip()[-4:] or None
+    secret_key_last4 = (credentials.secret_key or "").strip()[-4:] or None
+    session_token_last4 = (credentials.session_token or "").strip()[-4:] or None
+
     profile = {
         "provider": credentials.provider,
         "account_name": credentials.account_name,
@@ -153,46 +190,40 @@ def _save_active_credentials(credentials: CloudConnectRequest):
         "secret_key": credentials.secret_key,
         "session_token": credentials.session_token,
         "role_arn": credentials.role_arn,
+        "external_id": credentials.external_id,
         "region": credentials.region,
+        "sso_start_url": credentials.sso_start_url,
+        "sso_region": credentials.sso_region,
+        "sso_account_id": credentials.sso_account_id,
+        "sso_role_name": credentials.sso_role_name,
+        "free_tier_safe_mode": credentials.free_tier_safe_mode,
+        "include_all_regions": credentials.include_all_regions,
+        "enable_cost_explorer": credentials.enable_cost_explorer,
+        "aws_account_id": aws_account_id,
+        "caller_arn": caller_arn,
+        "access_key_last4": access_key_last4,
+        "secret_key_last4": secret_key_last4,
+        "session_token_last4": session_token_last4,
+        "secret_key_present": bool((credentials.secret_key or "").strip()),
+        "session_token_present": bool((credentials.session_token or "").strip()),
     }
     active_credentials["default"] = profile
 
-    profile_key = (
-        credentials.provider.lower(),
-        (credentials.account_name or "").strip().lower(),
-        (credentials.region or "").strip().lower(),
-        (credentials.role_arn or "").strip().lower(),
-        (credentials.access_key or "").strip()[-4:],
-    )
+    profile_key = _connection_signature(profile)
 
     existing_index = next(
         (
             idx
             for idx, item in enumerate(connected_accounts)
-            if (
-                (item.get("provider") or "").lower(),
-                (item.get("account_name") or "").strip().lower(),
-                (item.get("region") or "").strip().lower(),
-                (item.get("role_arn") or "").strip().lower(),
-                (item.get("access_key_last4") or "").strip(),
-            ) == profile_key
+            if _connection_signature(item) == profile_key
         ),
         None,
     )
 
     connected_record = {
-        "provider": credentials.provider,
-        "account_name": credentials.account_name,
-        "auth_method": credentials.auth_method,
-        "access_key": credentials.access_key,
-        "secret_key": credentials.secret_key,
-        "session_token": credentials.session_token,
-        "role_arn": credentials.role_arn,
-        "region": credentials.region,
+        **profile,
         "connected_at": datetime.now(timezone.utc).isoformat(),
         "active": True,
-        "access_key_last4": (credentials.access_key or "").strip()[-4:] or None,
-        "session_token_present": bool(credentials.session_token),
     }
 
     if existing_index is not None:
@@ -204,6 +235,7 @@ def _save_active_credentials(credentials: CloudConnectRequest):
             item["active"] = False
         connected_accounts.append(connected_record)
 
+    _last_live_refresh_time = 0.0
     _persist_state()
 
 
@@ -236,13 +268,28 @@ def _connection_state() -> Dict[str, Any]:
             "warning": None,
             "connected_accounts": [_public_connection_record(item) for item in connected_accounts],
         }
+    public_creds = _public_connection_record(creds)
     return {
         "connected": True,
-        "provider": creds.get("provider"),
-        "account_name": creds.get("account_name"),
-        "region": creds.get("region"),
-        "auth_method": creds.get("auth_method"),
-        "role_arn": creds.get("role_arn"),
+        "provider": public_creds.get("provider"),
+        "account_name": public_creds.get("account_name"),
+        "region": public_creds.get("region"),
+        "auth_method": public_creds.get("auth_method"),
+        "role_arn": public_creds.get("role_arn"),
+        "external_id_present": public_creds.get("external_id_present"),
+        "aws_account_id": public_creds.get("aws_account_id"),
+        "caller_arn": public_creds.get("caller_arn"),
+        "sso_start_url": public_creds.get("sso_start_url"),
+        "sso_region": public_creds.get("sso_region"),
+        "sso_account_id": public_creds.get("sso_account_id"),
+        "sso_role_name": public_creds.get("sso_role_name"),
+        "free_tier_safe_mode": public_creds.get("free_tier_safe_mode", True),
+        "include_all_regions": public_creds.get("include_all_regions", True),
+        "enable_cost_explorer": public_creds.get("enable_cost_explorer", False),
+        "access_key_last4": public_creds.get("access_key_last4"),
+        "access_key_masked": public_creds.get("access_key_masked"),
+        "secret_key_present": public_creds.get("secret_key_present"),
+        "session_token_present": public_creds.get("session_token_present"),
         "access_mode": creds.get("access_mode", "live"),
         "warning": creds.get("warning"),
         "connected_accounts": [_public_connection_record(item) for item in connected_accounts],
@@ -260,32 +307,113 @@ def _estimate_ebs_monthly_cost(volume: dict) -> float:
     return round(float(size_gb) * rate, 2)
 
 
-def _build_aws_session() -> Optional[boto3.Session]:
-    creds = _saved_credentials()
-    if not creds or creds.get("provider", "").upper() != "AWS":
-        if os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
-            return boto3.Session(
-                region_name=os.environ.get("AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "us-east-1")),
-                aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID"),
-                aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
-                aws_session_token=os.environ.get("AWS_SESSION_TOKEN"),
-            )
+def _build_base_session_for_assume_role(creds: Dict[str, Any], region: str) -> Optional[boto3.Session]:
+    """
+    Resolves optional base AWS credentials for STS AssumeRole:
+    1. Explicit access_key/secret_key supplied with the connection (if any)
+    2. CLOUDPULSE_BASE_AWS_ACCESS_KEY_ID / CLOUDPULSE_BASE_AWS_SECRET_ACCESS_KEY
+    3. Standard AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY env vars
+    4. None -> let CrossAccountRoleManager fall back to default boto3 credential chain
+    """
+    if creds.get("access_key") and creds.get("secret_key"):
+        kwargs: Dict[str, Any] = {
+            "region_name": region,
+            "aws_access_key_id": creds["access_key"],
+            "aws_secret_access_key": creds["secret_key"],
+        }
+        if creds.get("session_token"):
+            kwargs["aws_session_token"] = creds["session_token"]
+        return boto3.Session(**kwargs)
+
+    base_ak = os.environ.get("CLOUDPULSE_BASE_AWS_ACCESS_KEY_ID") or os.environ.get("AWS_ACCESS_KEY_ID")
+    base_sk = os.environ.get("CLOUDPULSE_BASE_AWS_SECRET_ACCESS_KEY") or os.environ.get("AWS_SECRET_ACCESS_KEY")
+    base_token = os.environ.get("CLOUDPULSE_BASE_AWS_SESSION_TOKEN") or os.environ.get("AWS_SESSION_TOKEN")
+    if base_ak and base_sk:
+        kwargs = {
+            "region_name": region,
+            "aws_access_key_id": base_ak,
+            "aws_secret_access_key": base_sk,
+        }
+        if base_token:
+            kwargs["aws_session_token"] = base_token
+        return boto3.Session(**kwargs)
+
+    return None
+
+
+def _build_session_from_credentials(creds: Optional[Dict[str, Any]]) -> Optional[boto3.Session]:
+    if not creds or (creds.get("provider") or "").upper() != "AWS":
         return None
 
-    session_kwargs = {
-        "region_name": creds.get("region", "us-east-1"),
-    }
-    if creds.get("access_key"):
-        session_kwargs["aws_access_key_id"] = creds["access_key"]
-    if creds.get("secret_key"):
-        session_kwargs["aws_secret_access_key"] = creds["secret_key"]
-    if creds.get("session_token"):
-        session_kwargs["aws_session_token"] = creds["session_token"]
+    auth_method = (creds.get("auth_method") or "keys").strip().lower()
+    region = creds.get("region") or os.environ.get("AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "us-east-1"))
 
-    return boto3.Session(**session_kwargs)
+    if auth_method == "iam_role":
+        role_arn = (creds.get("role_arn") or "").strip()
+        if not role_arn:
+            return None
+        base_session = _build_base_session_for_assume_role(creds, region)
+        return role_manager.create_boto3_session(
+            role_arn=role_arn,
+            external_id=(creds.get("external_id") or "").strip() or None,
+            region_name=region,
+            base_session=base_session,
+        )
+
+    if auth_method in {"learner_lab", "sso"}:
+        if not (creds.get("access_key") and creds.get("secret_key") and creds.get("session_token")):
+            return None
+        return boto3.Session(
+            region_name=region,
+            aws_access_key_id=creds["access_key"],
+            aws_secret_access_key=creds["secret_key"],
+            aws_session_token=creds["session_token"],
+        )
+
+    if creds.get("access_key") and creds.get("secret_key"):
+        session_kwargs: Dict[str, Any] = {
+            "region_name": region,
+            "aws_access_key_id": creds["access_key"],
+            "aws_secret_access_key": creds["secret_key"],
+        }
+        if creds.get("session_token"):
+            session_kwargs["aws_session_token"] = creds["session_token"]
+        return boto3.Session(**session_kwargs)
+
+    return None
+
+
+def _build_aws_session() -> Optional[boto3.Session]:
+    global last_live_error
+    creds = _saved_credentials()
+    if creds and (creds.get("provider") or "").upper() == "AWS":
+        try:
+            return _build_session_from_credentials(creds)
+        except Exception as exc:
+            last_live_error = str(exc)
+            return None
+
+    if os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
+        return boto3.Session(
+            region_name=os.environ.get("AWS_DEFAULT_REGION", os.environ.get("AWS_REGION", "us-east-1")),
+            aws_access_key_id=os.environ.get("AWS_ACCESS_KEY_ID"),
+            aws_secret_access_key=os.environ.get("AWS_SECRET_ACCESS_KEY"),
+            aws_session_token=os.environ.get("AWS_SESSION_TOKEN"),
+        )
+    return None
+
+
+def _account_has_reconnect_material(match: dict) -> bool:
+    auth_method = (match.get("auth_method") or "keys").strip().lower()
+    if auth_method == "iam_role":
+        return bool((match.get("role_arn") or "").strip())
+    if auth_method in {"learner_lab", "sso"}:
+        return bool(match.get("access_key") and match.get("secret_key") and match.get("session_token"))
+    return bool(match.get("access_key") and match.get("secret_key"))
 
 
 def _activate_connected_account(selector: dict) -> dict:
+    global _last_live_refresh_time
     target_signature = _connection_signature(selector)
     match = next(
         (
@@ -299,7 +427,7 @@ def _activate_connected_account(selector: dict) -> dict:
     if not match:
         raise HTTPException(status_code=404, detail="Saved AWS account not found.")
 
-    if not (match.get("access_key") and match.get("secret_key")):
+    if not _account_has_reconnect_material(match):
         raise HTTPException(status_code=400, detail="Saved account does not include credentials required to reconnect.")
 
     for item in connected_accounts:
@@ -313,8 +441,24 @@ def _activate_connected_account(selector: dict) -> dict:
         "secret_key": match.get("secret_key"),
         "session_token": match.get("session_token"),
         "role_arn": match.get("role_arn"),
+        "external_id": match.get("external_id"),
         "region": match.get("region"),
+        "sso_start_url": match.get("sso_start_url"),
+        "sso_region": match.get("sso_region"),
+        "sso_account_id": match.get("sso_account_id"),
+        "sso_role_name": match.get("sso_role_name"),
+        "free_tier_safe_mode": match.get("free_tier_safe_mode", True),
+        "include_all_regions": match.get("include_all_regions", True),
+        "enable_cost_explorer": match.get("enable_cost_explorer", False),
+        "aws_account_id": match.get("aws_account_id"),
+        "caller_arn": match.get("caller_arn"),
+        "access_key_last4": match.get("access_key_last4"),
+        "secret_key_last4": match.get("secret_key_last4"),
+        "session_token_last4": match.get("session_token_last4"),
+        "secret_key_present": match.get("secret_key_present"),
+        "session_token_present": match.get("session_token_present"),
     }
+    _last_live_refresh_time = 0.0
     _persist_state()
     return match
 
@@ -353,6 +497,27 @@ def _optional_call(client, operation, **kwargs):
         return {}
 
 
+def _build_orchestrator(session: boto3.Session, region: str, saved: Dict[str, Any]):
+    include_all_regions = bool(saved.get("include_all_regions", True))
+    free_tier_safe_mode = bool(saved.get("free_tier_safe_mode", True))
+    enable_cost_explorer = bool(saved.get("enable_cost_explorer", False))
+
+    init_params = inspect.signature(AWSDataIngestionOrchestrator.__init__).parameters
+    accepts_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in init_params.values())
+
+    optional_kwargs = {
+        "include_all_regions": include_all_regions,
+        "free_tier_safe_mode": free_tier_safe_mode,
+        "enable_cost_explorer": enable_cost_explorer,
+    }
+    filtered_kwargs = (
+        optional_kwargs
+        if accepts_varkw
+        else {k: v for k, v in optional_kwargs.items() if k in init_params}
+    )
+    return AWSDataIngestionOrchestrator(session, region, **filtered_kwargs)
+
+
 def _refresh_live_aws_state(force: bool = False) -> bool:
     global last_live_error, _last_live_refresh_time
     now = time.time()
@@ -362,45 +527,67 @@ def _refresh_live_aws_state(force: bool = False) -> bool:
 
     session = _build_aws_session()
     if not session:
-        last_live_error = "No AWS session is configured."
+        if not last_live_error:
+            last_live_error = "No AWS session is configured."
         return False
 
     try:
         region = session.region_name or "us-east-1"
-        orchestrator = AWSDataIngestionOrchestrator(session, region)
+        saved = _saved_credentials() or {}
+        orchestrator = _build_orchestrator(session, region, saved)
         data = orchestrator.execute_full_pipeline()
 
-        db["nodes"] = data["nodes"]
-        db["ebs_volumes"] = data["ebs_volumes"]
-        db["ebs_snapshots"] = data["ebs_snapshots"]
-        db["s3_buckets"] = data["s3_buckets"]
+        db["nodes"] = data.get("nodes", [])
+        db["ebs_volumes"] = data.get("ebs_volumes", [])
+        db["ebs_snapshots"] = data.get("ebs_snapshots", [])
+        db["s3_buckets"] = data.get("s3_buckets", [])
         db["rds_instances"] = data.get("rds_instances", [])
         db["rds_clusters"] = data.get("rds_clusters", [])
         db["rds_manual_snapshots"] = data.get("rds_manual_snapshots", [])
-        db["elastic_ips"] = data["elastic_ips"]
-        db["nat_gateways"] = data["nat_gateways"]
-        db["vpc_endpoints"] = data["vpc_endpoints"]
-        db["network_interfaces"] = data["network_interfaces"]
+        db["elastic_ips"] = data.get("elastic_ips", [])
+        db["nat_gateways"] = data.get("nat_gateways", [])
+        db["vpc_endpoints"] = data.get("vpc_endpoints", [])
+        db["network_interfaces"] = data.get("network_interfaces", [])
         db["load_balancers"] = data.get("load_balancers", [])
-        db["security_groups"] = data["security_groups"]
+        db["security_groups"] = data.get("security_groups", [])
         for sg in db["security_groups"]:
             if sg.get("group_id") in revoked_security_groups:
                 sg["is_publicly_exposed"] = False
                 sg["exposed_ports"] = []
-        db["amis"] = data["amis"]
-        db["cloudwatch_log_groups"] = data["cloudwatch_log_groups"]
+        db["amis"] = data.get("amis", [])
+        db["cloudwatch_log_groups"] = data.get("cloudwatch_log_groups", [])
         db["daily_spend"] = data.get("daily_spend", [])
         db["service_breakdown"] = data.get("service_breakdown", [])
         db["summary"] = data.get("summary", {})
         db["vpc_resources"] = {
-            "nat_gateways": data["nat_gateways"],
-            "vpc_endpoints": data["vpc_endpoints"],
+            "nat_gateways": db["nat_gateways"],
+            "vpc_endpoints": db["vpc_endpoints"],
         }
+
+        # Free Tier & Complete Multi-Region Cloud Discovery keys
+        db["free_tier_usage"] = data.get("free_tier_usage", [])
+        db["account_plan"] = data.get("account_plan")
+        db["budgets"] = data.get("budgets", [])
+        db["universal_inventory"] = data.get("universal_inventory", [])
+        db["lambda_functions"] = data.get("lambda_functions", [])
+        db["dynamodb_tables"] = data.get("dynamodb_tables", [])
+        db["ecs_clusters"] = data.get("ecs_clusters", [])
+        db["cloudfront_distributions"] = data.get("cloudfront_distributions", [])
+        db["route53_zones"] = data.get("route53_zones", [])
+        db["scanned_regions"] = data.get("scanned_regions", [region])
+        db["instance_categorization"] = data.get("instance_categorization") or summarize_categorized_nodes(db["nodes"])
+        db["service_errors"] = data.get("service_errors", [])
+
+        pipeline_meta = data.get("metadata") if isinstance(data.get("metadata"), dict) else {}
+        db["metadata"].update(pipeline_meta)
         db["metadata"]["region"] = region
         db["metadata"]["timestamp"] = datetime.now(timezone.utc).isoformat()
-        saved = _saved_credentials() or {}
         db["metadata"]["organization"] = saved.get("account_name", db["metadata"].get("organization", "CloudPulse Fleet"))
+        db["metadata"]["free_tier_safe_mode"] = bool(saved.get("free_tier_safe_mode", True))
+        db["metadata"]["include_all_regions"] = bool(saved.get("include_all_regions", True))
+        db["metadata"]["enable_cost_explorer"] = bool(saved.get("enable_cost_explorer", False))
         _last_live_refresh_time = time.time()
+        last_live_error = ""
         return True
     except (ClientError, BotoCoreError) as error:
         if isinstance(error, ClientError):
@@ -433,27 +620,144 @@ def _normalize_node(node: dict) -> dict:
     db = _db()
     region = db["metadata"].get("region", "us-east-1")
     inst_type = node.get("instance_type") or node.get("type", "t3.micro")
+    enriched = categorize_instance(node)
     return {
-        **node,
+        **enriched,
         "type": inst_type,
         "instance_type": inst_type,
-        "region": node.get("region") or region,
-        "volumes": _node_volume_count(node),
+        "region": enriched.get("region") or region,
+        "volumes": _node_volume_count(enriched),
     }
 
 
-def _frontend_nodes(status: Optional[str] = None, search: Optional[str] = None) -> List[dict]:
+def _matches_node_filters(
+    normalized: dict,
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    department: Optional[str] = None,
+    team: Optional[str] = None,
+    os_distro: Optional[str] = None,
+    os_family: Optional[str] = None,
+    region: Optional[str] = None,
+) -> bool:
+    if status and status.lower() != "all" and str(normalized.get("state", "")).lower() != status.lower():
+        return False
+    if department and department.lower() != "all" and str(normalized.get("department", "")).lower() != department.lower():
+        return False
+    if team and team.lower() != "all" and str(normalized.get("team", "")).lower() != team.lower():
+        return False
+    if os_distro and os_distro.lower() != "all" and str(normalized.get("os_distro", "")).lower() != os_distro.lower():
+        return False
+    if os_family and os_family.lower() != "all" and str(normalized.get("os_family", "")).lower() != os_family.lower():
+        return False
+    if region and region.lower() != "all" and str(normalized.get("region", "")).lower() != region.lower():
+        return False
+    if search:
+        q = search.lower()
+        tags_text = " ".join(f"{k}:{v}" for k, v in (normalized.get("tags") or {}).items())
+        haystack = " ".join(
+            [
+                str(normalized.get("instance_id", "")),
+                str(normalized.get("name", "")),
+                str(normalized.get("instance_type", "")),
+                str(normalized.get("department", "")),
+                str(normalized.get("team", "")),
+                str(normalized.get("os_distro", "")),
+                str(normalized.get("os_family", "")),
+                str(normalized.get("region", "")),
+                tags_text,
+            ]
+        ).lower()
+        if q not in haystack:
+            return False
+    return True
+
+
+def _frontend_nodes(
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    department: Optional[str] = None,
+    team: Optional[str] = None,
+    os_distro: Optional[str] = None,
+    os_family: Optional[str] = None,
+    region: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
+) -> List[dict]:
     _ensure_live_aws_state()
     db = _db()
     nodes = []
     for node in db["nodes"]:
         normalized = _normalize_node(node)
-        if status and normalized["state"].lower() != status.lower():
-            continue
-        if search and search.lower() not in normalized["instance_id"].lower() and search.lower() not in normalized["name"].lower():
-            continue
-        nodes.append(normalized)
+        if _matches_node_filters(
+            normalized,
+            status=status,
+            search=search,
+            department=department,
+            team=team,
+            os_distro=os_distro,
+            os_family=os_family,
+            region=region,
+        ):
+            nodes.append(normalized)
+    if offset and offset > 0:
+        nodes = nodes[offset:]
+    if limit is not None and limit >= 0:
+        nodes = nodes[:limit]
     return nodes
+
+
+def _frontend_categorized_nodes(
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    department: Optional[str] = None,
+    team: Optional[str] = None,
+    os_distro: Optional[str] = None,
+    os_family: Optional[str] = None,
+    region: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 50,
+) -> Dict[str, Any]:
+    _ensure_live_aws_state()
+    all_normalized = [_normalize_node(n) for n in _db().get("nodes", [])]
+    fleet_summary = summarize_categorized_nodes(all_normalized)
+
+    filtered = [
+        n
+        for n in all_normalized
+        if _matches_node_filters(
+            n,
+            status=status,
+            search=search,
+            department=department,
+            team=team,
+            os_distro=os_distro,
+            os_family=os_family,
+            region=region,
+        )
+    ]
+
+    safe_page_size = max(1, min(int(page_size or 50), 500))
+    safe_page = max(1, int(page or 1))
+    total_filtered = len(filtered)
+    total_pages = max(1, (total_filtered + safe_page_size - 1) // safe_page_size)
+    safe_page = min(safe_page, total_pages)
+    start = (safe_page - 1) * safe_page_size
+    items = filtered[start : start + safe_page_size]
+
+    return {
+        "total_count": fleet_summary["total_count"],
+        "filtered_count": total_filtered,
+        "page": safe_page,
+        "page_size": safe_page_size,
+        "total_pages": total_pages,
+        "tagged_count": fleet_summary["tagged_count"],
+        "untagged_count": fleet_summary["untagged_count"],
+        "tagging_coverage_pct": fleet_summary["tagging_coverage_pct"],
+        "facets": fleet_summary["facets"],
+        "matrix": fleet_summary["matrix"],
+        "items": items,
+    }
 
 
 def _normalize_telemetry_points() -> List[dict]:
@@ -550,30 +854,39 @@ def _frontend_telemetry(timeframe: str = "24h") -> List[dict]:
 
 
 def _frontend_spend() -> List[dict]:
+    """
+    Returns cached daily spend from the shared store without making uncached
+    Cost Explorer (`ce:GetCostAndUsage`) calls on dashboard page loads ($0.01/request).
+    """
     _ensure_live_aws_state()
+    db = _db()
     if is_demo_mode or not _build_aws_session():
-        return _db().get("spend", [])
-    try:
-        cost = _build_aws_session().client("ce", config=AWS_CLIENT_CONFIG)
-        end = datetime.now(timezone.utc).date()
-        start = end - timedelta(days=30)
-        response = cost.get_cost_and_usage(
-            TimePeriod={"Start": start.isoformat(), "End": end.isoformat()},
-            Granularity="DAILY",
-            Metrics=["UnblendedCost"],
-        )
-        res = [
-            {
-                "day": item["TimePeriod"]["Start"],
-                "aws": round(float(item["Total"].get("UnblendedCost", {}).get("Amount", 0)), 2),
-                "gcp": 0,
-                "azure": 0,
-            }
-            for item in response.get("ResultsByTime", [])
-        ]
-        return res if res else _db().get("spend", [])
-    except (ClientError, BotoCoreError):
-        return _db().get("spend", [])
+        return db.get("spend", []) or db.get("daily_spend", [])
+
+    daily_spend = db.get("daily_spend") or []
+    if daily_spend:
+        normalized_rows = []
+        for item in daily_spend:
+            if not isinstance(item, dict):
+                continue
+            day = item.get("day") or item.get("date")
+            if not day:
+                continue
+            aws_amount = item.get("aws")
+            if aws_amount is None:
+                aws_amount = item.get("amount", 0.0)
+            normalized_rows.append(
+                {
+                    "day": day,
+                    "aws": round(float(aws_amount or 0.0), 2),
+                    "gcp": round(float(item.get("gcp", 0.0) or 0.0), 2),
+                    "azure": round(float(item.get("azure", 0.0) or 0.0), 2),
+                }
+            )
+        if normalized_rows:
+            return normalized_rows
+
+    return db.get("spend", [])
 
 
 def _frontend_alerts() -> List[dict]:

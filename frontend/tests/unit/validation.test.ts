@@ -89,18 +89,21 @@ describe('Form Validation Schemas (Zod)', () => {
   })
 
   describe('Cloud Connection Schema (Discriminated Union)', () => {
-    it('validates Learner Lab credentials with session token', () => {
+    it('validates Learner Lab / Temporary STS credentials with session token and default options', () => {
       const payload = {
         provider: 'AWS',
         auth_method: 'learner_lab',
         account_name: 'Learner Sandbox',
         region: 'us-east-1',
-        access_key_id: 'ASIAIOSFODNN7EXAMPLE',
-        secret_access_key: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        access_key: 'ASIAIOSFODNN7EXAMPLE',
+        secret_key: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
         session_token: 'IQoJb3JpZ2luX2VjEJr//////////wEaCXVzLWVhc3QtMSJHMEUCIQ...',
       }
       const res = validateForm(connectCloudSchema, payload)
       expect(res.success).toBe(true)
+      expect(res.data?.free_tier_safe_mode).toBe(true)
+      expect(res.data?.include_all_regions).toBe(true)
+      expect(res.data?.enable_cost_explorer).toBe(false)
     })
 
     it('rejects Learner Lab credentials when session token is missing', () => {
@@ -109,8 +112,8 @@ describe('Form Validation Schemas (Zod)', () => {
         auth_method: 'learner_lab',
         account_name: 'Learner Sandbox',
         region: 'us-east-1',
-        access_key_id: 'ASIAIOSFODNN7EXAMPLE',
-        secret_access_key: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+        access_key: 'ASIAIOSFODNN7EXAMPLE',
+        secret_key: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
         session_token: '',
       }
       const res = validateForm(connectCloudSchema, payload)
@@ -118,16 +121,74 @@ describe('Form Validation Schemas (Zod)', () => {
       expect(res.errors['session_token']).toBeDefined()
     })
 
-    it('validates IAM AssumeRole configuration', () => {
+    it('validates IAM AssumeRole configuration with ExternalId and cost options', () => {
       const payload = {
         provider: 'AWS',
         auth_method: 'iam_role',
-        account_name: 'FinOps Member Account',
+        account_name: 'FinOps Free Tier Account',
         region: 'us-east-1',
         role_arn: 'arn:aws:iam::123456789012:role/CloudPulseRole',
+        external_id: 'cp-ext-123456',
+        free_tier_safe_mode: true,
+        include_all_regions: true,
+        enable_cost_explorer: false,
       }
       const res = validateForm(connectCloudSchema, payload)
       expect(res.success).toBe(true)
+      if (res.success && res.data?.auth_method === 'iam_role') {
+        expect(res.data.external_id).toBe('cp-ext-123456')
+      }
+    })
+
+    it('validates IAM Identity Center (SSO) configuration', () => {
+      const payload = {
+        provider: 'AWS',
+        auth_method: 'sso',
+        account_name: 'Org SSO Account',
+        region: 'us-east-1',
+        sso_start_url: 'https://d-1234567890.awsapps.com/start',
+        sso_region: 'us-east-1',
+      }
+      const res = validateForm(connectCloudSchema, payload)
+      expect(res.success).toBe(true)
+    })
+
+    it('rejects SSO configuration with invalid start URL', () => {
+      const payload = {
+        provider: 'AWS',
+        auth_method: 'sso',
+        account_name: 'Org SSO Account',
+        region: 'us-east-1',
+        sso_start_url: 'http://insecure.example.com',
+        sso_region: 'us-east-1',
+      }
+      const res = validateForm(connectCloudSchema, payload)
+      expect(res.success).toBe(false)
+      expect(res.errors['sso_start_url']).toBeDefined()
+    })
+
+    it('validates static IAM Access Keys', () => {
+      const payload = {
+        provider: 'AWS',
+        auth_method: 'keys',
+        account_name: 'Free Tier IAM User',
+        region: 'ap-south-1',
+        access_key: 'AKIAIOSFODNN7EXAMPLE',
+        secret_key: 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY',
+      }
+      const res = validateForm(connectCloudSchema, payload)
+      expect(res.success).toBe(true)
+    })
+
+    it('rejects builder_id as a direct connectCloudSchema auth_method', () => {
+      const payload = {
+        provider: 'AWS',
+        auth_method: 'builder_id',
+        account_name: 'Builder Profile',
+        region: 'us-east-1',
+      }
+      const res = validateForm(connectCloudSchema, payload)
+      expect(res.success).toBe(false)
     })
   })
 

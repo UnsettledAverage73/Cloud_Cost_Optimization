@@ -10,6 +10,11 @@ import time
 import logging
 from typing import Dict, List, Any, Optional
 
+try:
+    from collectors.instance_categorizer import categorize_instance, summarize_categorized_nodes
+except ImportError:
+    from backend.collectors.instance_categorizer import categorize_instance, summarize_categorized_nodes
+
 logger = logging.getLogger("finops.engines.workload_hierarchy")
 
 
@@ -41,16 +46,19 @@ class WorkloadHierarchyEngine:
 
         # Build tree structure
         accounts_map: Dict[str, Dict[str, Any]] = {}
+        enriched_nodes = [categorize_instance(n) for n in nodes]
+        categorization_summary = summarize_categorized_nodes(enriched_nodes)
 
-        for n in nodes:
+        for n in enriched_nodes:
             acc_id = n.get("account_id") or inventory.get("metadata", {}).get("account_id", "111122223333")
             acc_name = inventory.get("metadata", {}).get("account_name", f"AWS-Account-{acc_id}")
             tags = n.get("tags", {}) or {}
 
-            # Extract hierarchical tags
-            team = tags.get("Team") or tags.get("team") or tags.get("Owner") or "unallocated"
-            env = tags.get("Environment") or tags.get("env") or n.get("environment") or "production"
-            workload = tags.get("Workload") or tags.get("workload") or tags.get("Service") or tags.get("asg") or "core-compute-fleet"
+            # Extract hierarchical tags & canonical categorization
+            department = n.get("department") or "Unassigned"
+            team = n.get("team") or tags.get("Team") or tags.get("team") or tags.get("Owner") or "unallocated"
+            env = n.get("environment") or tags.get("Environment") or tags.get("env") or "production"
+            workload = n.get("workload") or tags.get("Workload") or tags.get("workload") or tags.get("Service") or tags.get("asg") or "core-compute-fleet"
 
             cost = float(n.get("cost", 20.0))
             cpu = float(n.get("cpu_utilization", 50.0))
@@ -115,6 +123,9 @@ class WorkloadHierarchyEngine:
                 "name": n.get("name", "node"),
                 "instance_type": n.get("instance_type", n.get("type", "t3.medium")),
                 "state": n.get("state", "running"),
+                "department": department,
+                "os_family": n.get("os_family", "linux"),
+                "os_distro": n.get("os_distro", "Linux/UNIX"),
                 "cpu_utilization": cpu,
                 "monthly_cost": round(cost, 2),
                 "potential_savings": potential_savings,
@@ -163,6 +174,7 @@ class WorkloadHierarchyEngine:
             "total_nodes_managed": total_org_nodes,
             "total_accounts_count": len(formatted_accounts),
             "tree_construction_ms": elapsed_ms,
+            "categorization_summary": categorization_summary,
             "accounts": formatted_accounts
         }
 

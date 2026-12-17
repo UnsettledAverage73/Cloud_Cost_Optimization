@@ -9,6 +9,8 @@ import os
 import sys
 from pathlib import Path
 from typing import Optional, Dict, Any, List
+import boto3
+from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
 from fastapi import FastAPI, APIRouter, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -23,13 +25,22 @@ try:
         _db, _connection_state, _activate_connected_account,
         _refresh_live_aws_state, _save_active_credentials,
         _saved_credentials, _public_connection_record, _build_aws_session,
-        _is_permission_denied, connected_accounts, active_credentials,
+        _build_session_from_credentials, _is_permission_denied, _set_connection_mode,
+        AWS_CLIENT_CONFIG, connected_accounts, active_credentials,
         is_demo_mode, get_realtime_store
     )
-    from schemas import CloudConnectRequest
+    from schemas import (
+        CloudConnectRequest, SSOStartRequest, SSOPollRequest, SSOConnectRequest
+    )
     from collectors.fleet_manager import fleet_manager, FleetAccountConfig
     from engines.focus_spec import FOCUSNormalizer
-    from onboarding.cloudformation import get_onboarding_package
+    from onboarding.cloudformation import get_onboarding_package, get_saas_account_id
+    from onboarding.sso_oidc import (
+        SSOOIDCError,
+        start_sso_device_authorization,
+        poll_sso_device_token,
+        fetch_sso_role_credentials,
+    )
     from database.connection import SyncSessionLocal
     from database.models import ConnectedAWSAccount
 except ImportError:
@@ -37,13 +48,22 @@ except ImportError:
         _db, _connection_state, _activate_connected_account,
         _refresh_live_aws_state, _save_active_credentials,
         _saved_credentials, _public_connection_record, _build_aws_session,
-        _is_permission_denied, connected_accounts, active_credentials,
+        _build_session_from_credentials, _is_permission_denied, _set_connection_mode,
+        AWS_CLIENT_CONFIG, connected_accounts, active_credentials,
         is_demo_mode, get_realtime_store
     )
-    from backend.schemas import CloudConnectRequest
+    from backend.schemas import (
+        CloudConnectRequest, SSOStartRequest, SSOPollRequest, SSOConnectRequest
+    )
     from backend.collectors.fleet_manager import fleet_manager, FleetAccountConfig
     from backend.engines.focus_spec import FOCUSNormalizer
-    from backend.onboarding.cloudformation import get_onboarding_package
+    from backend.onboarding.cloudformation import get_onboarding_package, get_saas_account_id
+    from backend.onboarding.sso_oidc import (
+        SSOOIDCError,
+        start_sso_device_authorization,
+        poll_sso_device_token,
+        fetch_sso_role_credentials,
+    )
     from backend.database.connection import SyncSessionLocal
     from backend.database.models import ConnectedAWSAccount
 
@@ -69,7 +89,8 @@ async def switch_connected_account(payload: dict):
         "access_key": payload.get("access_key") or payload.get("access_key_last4") or "",
     }
     match = _activate_connected_account(selector)
-    if not _refresh_live_aws_state():
+    if not _refresh_live_aws_state(force=True):
+        _set_connection_mode("limited", warning="AWS access limited")
         connection = _connection_state()
         return {
             "status": "success",
@@ -80,6 +101,7 @@ async def switch_connected_account(payload: dict):
             "connected_accounts": connection.get("connected_accounts", []),
             "matched_account": _public_connection_record(match),
         }
+    _set_connection_mode("live")
     connection = _connection_state()
     return {
         "status": "success",
@@ -90,16 +112,271 @@ async def switch_connected_account(payload: dict):
     }
 
 
+def _validate_aws_credentials_or_raise(credentials: CloudConnectRequest) -> Dict[str, str]:
+    """
+    Validates AWS connection inputs and verifies live identity via `sts:GetCallerIdentity`
+    BEFORE persisting credentials as connected.
+    """
+    auth_method = (credentials.auth_method or "keys").strip().lower()
+
+    if auth_method == "builder_id":
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                "AWS Builder ID is a personal developer identity for Amazon Q, CodeCatalyst, "
+                "and Skill Builder and cannot directly query AWS account resources or billing APIs. "
+                "To connect your AWS account, sign in with an AWS Free Tier account using "
+                "Cross-Account IAM Role (iam_role), IAM User Access Keys (keys), Temporary STS "
+                "credentials (learner_lab), or AWS IAM Identity Center (sso)."
+            ),
+        )
+
+    if auth_method == "iam_role":
+        if not (credentials.role_arn or "").strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="role_arn is required for IAM Role (Cross-Account AssumeRole) connections.",
+            )
+    elif auth_method == "learner_lab":
+        if not (credentials.access_key and credentials.secret_key):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="access_key and secret_key are required for Temporary STS / Learner Lab connections.",
+            )
+        if not (credentials.session_token or "").strip():
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="A non-empty session_token is required for Temporary STS / Learner Lab credentials.",
+            )
+    elif auth_method == "sso":
+        if not (credentials.access_key and credentials.secret_key and (credentials.session_token or "").strip()):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=(
+                    "SSO connections require temporary STS credentials or must be completed via "
+                    "POST /api/v1/connect-cloud/sso/start -> /sso/poll -> /sso/connect."
+                ),
+            )
+    elif auth_method == "keys":
+        if not (credentials.access_key and credentials.secret_key):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="access_key and secret_key are required for IAM Access Keys connections.",
+            )
+
+    candidate_profile = {
+        "provider": credentials.provider,
+        "account_name": credentials.account_name,
+        "auth_method": auth_method,
+        "access_key": credentials.access_key,
+        "secret_key": credentials.secret_key,
+        "session_token": credentials.session_token,
+        "role_arn": credentials.role_arn,
+        "external_id": credentials.external_id,
+        "region": credentials.region,
+    }
+
+    try:
+        session = _build_session_from_credentials(candidate_profile)
+    except PermissionError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc))
+
+    if session is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Could not construct an AWS session from the provided credentials.",
+        )
+
+    try:
+        sts = session.client("sts", config=AWS_CLIENT_CONFIG)
+        identity = sts.get_caller_identity()
+        return {
+            "account_id": identity.get("Account", ""),
+            "caller_arn": identity.get("Arn", ""),
+            "user_id": identity.get("UserId", ""),
+        }
+    except ClientError as exc:
+        err = exc.response.get("Error", {})
+        code = err.get("Code", "ClientError")
+        msg = err.get("Message", str(exc))
+        if code in {"InvalidClientTokenId", "SignatureDoesNotMatch", "ExpiredToken", "ExpiredTokenException", "UnrecognizedClientException", "AuthFailure"}:
+            http_status = status.HTTP_401_UNAUTHORIZED
+        elif "AccessDenied" in code or "Unauthorized" in code:
+            http_status = status.HTTP_403_FORBIDDEN
+        else:
+            http_status = status.HTTP_400_BAD_REQUEST
+        raise HTTPException(
+            status_code=http_status,
+            detail=f"AWS credential verification failed [{code}]: {msg}. Check your keys, session token, or IAM role trust policy.",
+        )
+    except NoCredentialsError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="No valid AWS credentials were found. Supply valid IAM keys, STS session credentials, or a base role for AssumeRole.",
+        )
+    except BotoCoreError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Unable to reach AWS STS to verify credentials: {exc}",
+        )
+
+
+def _finalize_aws_connection(credentials: CloudConnectRequest, identity: Dict[str, str]) -> Dict[str, Any]:
+    _save_active_credentials(
+        credentials,
+        aws_account_id=identity.get("account_id"),
+        caller_arn=identity.get("caller_arn"),
+    )
+    refresh_ok = _refresh_live_aws_state(force=True)
+    if not refresh_ok:
+        _set_connection_mode(
+            "limited",
+            warning="Connected via STS GetCallerIdentity, but some inventory services reported limited permissions.",
+        )
+    else:
+        _set_connection_mode("live")
+
+    return {
+        "status": "success",
+        "message": "Connected to AWS account" if refresh_ok else "Connected to AWS account with limited permissions",
+        "aws_account_id": identity.get("account_id"),
+        "caller_arn": identity.get("caller_arn"),
+        "connection": _connection_state(),
+    }
+
+
+@router.get("/api/v1/connect-cloud/capabilities")
+async def get_connect_capabilities():
+    saas_account_id = get_saas_account_id()
+    return {
+        "provider": "AWS",
+        "saas_account_id": saas_account_id,
+        "auth_methods": [
+            {
+                "id": "iam_role",
+                "label": "Cross-Account IAM Role (Recommended for Free Tier & Production)",
+                "supports_free_tier": True,
+                "requires_static_keys": False,
+                "supports_quick_create": True,
+            },
+            {
+                "id": "sso",
+                "label": "AWS IAM Identity Center (SSO OIDC)",
+                "supports_free_tier": True,
+                "requires_static_keys": False,
+                "supports_device_flow": True,
+            },
+            {
+                "id": "keys",
+                "label": "IAM User Access Keys (Read-Only)",
+                "supports_free_tier": True,
+                "requires_static_keys": True,
+            },
+            {
+                "id": "learner_lab",
+                "label": "Temporary STS / AWS Academy Learner Lab",
+                "supports_free_tier": True,
+                "requires_session_token": True,
+            },
+            {
+                "id": "builder_id",
+                "label": "AWS Builder ID (Unsupported for Account Resources/Billing)",
+                "supported": False,
+                "guidance": (
+                    "AWS Builder ID is a personal developer identity for Amazon Q, CodeCatalyst, "
+                    "and Skill Builder. Connect an AWS Free Tier Account (IAM Role, Keys, or STS) "
+                    "or IAM Identity Center (SSO) instead."
+                ),
+            },
+        ],
+        "defaults": {
+            "free_tier_safe_mode": True,
+            "include_all_regions": True,
+            "enable_cost_explorer": False,
+            "cost_explorer_cost_per_request_usd": 0.01,
+        },
+    }
+
+
+@router.post("/api/v1/connect-cloud/sso/start")
+async def sso_start(payload: SSOStartRequest):
+    try:
+        return start_sso_device_authorization(
+            sso_start_url=payload.sso_start_url,
+            sso_region=payload.sso_region,
+        )
+    except SSOOIDCError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/api/v1/connect-cloud/sso/poll")
+async def sso_poll(payload: SSOPollRequest):
+    try:
+        return poll_sso_device_token(
+            client_id=payload.client_id,
+            client_secret=payload.client_secret,
+            device_code=payload.device_code,
+            sso_region=payload.sso_region,
+        )
+    except SSOOIDCError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+
+@router.post("/api/v1/connect-cloud/sso/connect", status_code=status.HTTP_200_OK)
+async def sso_connect(payload: SSOConnectRequest):
+    target_account_id = (payload.sso_account_id or payload.account_id or "").strip()
+    target_role_name = (payload.sso_role_name or payload.role_name or "").strip()
+    if not target_account_id or not target_role_name:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Both account_id (or sso_account_id) and role_name (or sso_role_name) are required.",
+        )
+
+    try:
+        temp_creds = fetch_sso_role_credentials(
+            access_token=payload.access_token,
+            account_id=target_account_id,
+            role_name=target_role_name,
+            sso_region=payload.sso_region,
+        )
+    except SSOOIDCError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.message)
+
+    connect_req = CloudConnectRequest(
+        provider="AWS",
+        account_name=payload.account_name or f"SSO-{target_account_id}",
+        auth_method="sso",
+        access_key=temp_creds["access_key"],
+        secret_key=temp_creds["secret_key"],
+        session_token=temp_creds["session_token"],
+        region=payload.region or payload.sso_region or "us-east-1",
+        sso_start_url=payload.sso_start_url,
+        sso_region=payload.sso_region,
+        sso_account_id=target_account_id,
+        sso_role_name=target_role_name,
+        free_tier_safe_mode=payload.free_tier_safe_mode,
+        include_all_regions=payload.include_all_regions,
+        enable_cost_explorer=payload.enable_cost_explorer,
+    )
+    identity = _validate_aws_credentials_or_raise(connect_req)
+    return _finalize_aws_connection(connect_req, identity)
+
+
 @router.post("/api/accounts/connect")
 @router.post("/api/v1/connect-cloud", status_code=status.HTTP_200_OK)
 async def connect_cloud_credentials(credentials: CloudConnectRequest):
-    _save_active_credentials(credentials)
-    _refresh_live_aws_state(force=True)
-    return {
-        "status": "success",
-        "message": "Connected to cloud provider",
-        "connection": _connection_state()
-    }
+    if (credentials.provider or "").strip().upper() != "AWS":
+        _save_active_credentials(credentials)
+        return {
+            "status": "success",
+            "message": f"Connected to {credentials.provider} provider",
+            "connection": _connection_state(),
+        }
+
+    identity = _validate_aws_credentials_or_raise(credentials)
+    return _finalize_aws_connection(credentials, identity)
 
 
 @router.post("/api/v1/demo/enable")
@@ -131,8 +408,18 @@ async def disable_demo_mode():
 # =========================================================================
 
 @router.get("/api/v2/onboarding/cloudformation")
-async def get_cloudformation_template(account_id: str = "123456789012", external_id: str = "CloudPulseEnterpriseSecurityId", allow_remediation: bool = False):
-    return get_onboarding_package(org_id=account_id, allow_remediation=allow_remediation)
+async def get_cloudformation_template(
+    account_id: str = "123456789012",
+    external_id: Optional[str] = None,
+    allow_remediation: bool = False,
+    region: str = "us-east-1",
+):
+    return get_onboarding_package(
+        org_id=account_id,
+        allow_remediation=allow_remediation,
+        external_id=external_id,
+        region=region,
+    )
 
 
 @router.post("/api/v2/onboarding/accounts")

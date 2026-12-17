@@ -11,8 +11,11 @@ import {
   Eye,
   ExternalLink,
   FileText,
+  Gauge,
   ShieldAlert,
+  ShieldCheck,
   Sparkles,
+  Wallet,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -22,7 +25,15 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, MetricCardSkeleton } from '@/components/empty-state'
 import { MetricCard, SectionTitle, SectionStatusBadge } from '@/components/dashboard'
 import { formatCurrency, formatInteger } from '@/lib/formatters'
-import type { Currency, ViewType } from '@/types/dashboard'
+import { useDashboardStore } from '@/stores/useDashboardStore'
+import type {
+  AccountPlan,
+  AwsBudget,
+  Currency,
+  FreeTierOverviewData,
+  FreeTierUsageItem,
+  ViewType,
+} from '@/types/dashboard'
 
 import { FeatureExplainer } from '@/components/ui/feature-explainer'
 
@@ -32,9 +43,95 @@ interface OverviewViewProps {
   spend?: any[]
   alerts?: any[]
   summary?: any
+  freeTierData?: FreeTierOverviewData | null
   sectionStatus?: 'idle' | 'loading' | 'ready' | 'partial' | 'error'
   currency?: Currency
   apiUrl: (path: string) => string
+}
+
+export function normalizeAccountPlan(plan?: AccountPlan | null) {
+  if (!plan) {
+    return {
+      planType: 'Standard / Active Plan',
+      planStatus: undefined as string | undefined,
+      remainingCreditsLabel: undefined as string | undefined,
+      expirationDateLabel: undefined as string | undefined,
+    }
+  }
+
+  const planType =
+    plan.plan_label ||
+    plan.plan_type ||
+    plan.account_plan_type ||
+    plan.accountPlanType ||
+    (plan.is_free_tier ? 'AWS Free Tier Plan' : 'Standard / Active Plan')
+
+  const planStatus =
+    plan.plan_status ||
+    plan.account_plan_status ||
+    plan.accountPlanStatus ||
+    undefined
+
+  const creditsObj = plan.remaining_credits
+  const creditsAmount =
+    creditsObj && typeof creditsObj.amount === 'number' && !Number.isNaN(creditsObj.amount)
+      ? creditsObj.amount
+      : undefined
+  const creditsUnit = creditsObj?.unit || 'USD'
+  const remainingCreditsLabel =
+    creditsAmount !== undefined
+      ? creditsUnit === 'USD'
+        ? `$${creditsAmount.toFixed(2)} credits`
+        : `${creditsAmount.toFixed(2)} ${creditsUnit} credits`
+      : undefined
+
+  const expirationDateLabel = plan.expiration_date
+    ? String(plan.expiration_date).slice(0, 10)
+    : undefined
+
+  return {
+    planType,
+    planStatus,
+    remainingCreditsLabel,
+    expirationDateLabel,
+  }
+}
+
+export function normalizeFreeTierUsageItem(item: FreeTierUsageItem) {
+  const actual = Number(item.actual_usage ?? item.actualUsageAmount ?? 0)
+  const forecasted = Number(item.forecasted_usage ?? item.forecastedUsageAmount ?? 0)
+  const limit = Number(item.limit ?? 0)
+  const pct =
+    typeof item.utilization_pct === 'number'
+      ? item.utilization_pct
+      : limit > 0
+      ? Math.min(100, Math.round((actual / limit) * 1000) / 10)
+      : 0
+  return {
+    service: item.service || 'AWS Service',
+    usageType: item.usage_type || item.usageType || item.operation || 'Free Tier Quota',
+    freeTierType: item.free_tier_type || item.freeTierType || 'Free Tier',
+    unit: item.unit || '',
+    actual,
+    forecasted,
+    limit,
+    pct,
+  }
+}
+
+export function normalizeBudgetItem(budget: AwsBudget) {
+  const name = budget.budget_name || budget.name || budget.BudgetName || 'AWS Budget'
+  const limit = Number(budget.limit_amount ?? budget.limit ?? budget.BudgetLimit?.Amount ?? 0)
+  const actual = Number(budget.actual_spend ?? budget.CalculatedSpend?.ActualSpend?.Amount ?? 0)
+  const forecasted = Number(budget.forecasted_spend ?? budget.CalculatedSpend?.ForecastedSpend?.Amount ?? 0)
+  const unit = budget.unit || budget.BudgetLimit?.Unit || budget.CalculatedSpend?.ActualSpend?.Unit || 'USD'
+  const pct =
+    typeof budget.utilization_pct === 'number'
+      ? budget.utilization_pct
+      : limit > 0
+      ? Math.round((actual / limit) * 1000) / 10
+      : 0
+  return { name, limit, actual, forecasted, unit, pct }
 }
 
 export function OverviewView({
@@ -42,10 +139,14 @@ export function OverviewView({
   setView,
   alerts = [],
   summary,
+  freeTierData: freeTierProp,
   sectionStatus = 'idle',
   currency = 'USD',
   apiUrl,
 }: OverviewViewProps) {
+  const storeFreeTierData = useDashboardStore((s) => s.freeTierData)
+  const freeTierData = freeTierProp !== undefined ? freeTierProp : storeFreeTierData
+  const accountPlanInfo = normalizeAccountPlan(freeTierData?.account_plan)
   const [povOpen, setPovOpen] = useState(false)
   const [povData, setPovData] = useState<any>(null)
   const [povLoading, setPovLoading] = useState(false)
@@ -161,6 +262,167 @@ export function OverviewView({
             />
           </>
         )}
+      </div>
+
+      <div className="mt-6">
+        <Card className="border border-border bg-card shadow-xs">
+          <CardHeader className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <div className="flex flex-wrap items-center gap-2">
+                <CardTitle className="text-base font-semibold flex items-center gap-2">
+                  <Wallet className="size-4 text-emerald-600 dark:text-emerald-400" />
+                  AWS Free Tier &amp; Budgets
+                </CardTitle>
+                <Badge
+                  variant="outline"
+                  className="border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px]"
+                >
+                  {accountPlanInfo.planType}
+                </Badge>
+                {accountPlanInfo.planStatus && (
+                  <Badge variant="outline" className="border-border bg-muted text-[11px]">
+                    {accountPlanInfo.planStatus}
+                  </Badge>
+                )}
+                {accountPlanInfo.remainingCreditsLabel && (
+                  <Badge variant="outline" className="border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[11px] font-mono">
+                    {accountPlanInfo.remainingCreditsLabel}
+                  </Badge>
+                )}
+                {accountPlanInfo.expirationDateLabel && (
+                  <Badge variant="outline" className="border-border bg-muted/60 text-muted-foreground text-[11px] font-mono">
+                    Expires {accountPlanInfo.expirationDateLabel}
+                  </Badge>
+                )}
+              </div>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Live Free Tier consumption (<code className="font-mono">freetier:GetFreeTierUsage</code>) and AWS Budgets without uncached Cost Explorer charges.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <Badge
+                variant="outline"
+                className={
+                  freeTierData?.cost_explorer_enabled
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[11px]'
+                    : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[11px]'
+                }
+              >
+                <ShieldCheck className="mr-1 size-3" />
+                {freeTierData?.cost_explorer_enabled
+                  ? 'Cost Explorer Opt-In ($0.01/req)'
+                  : 'Cost-Explorer-Safe ($0 API Fee)'}
+              </Badge>
+            </div>
+          </CardHeader>
+          <CardContent className="space-y-5">
+            {!freeTierData ? (
+              <div className="rounded-xl border border-border bg-muted/20 p-4 text-xs text-muted-foreground">
+                Free Tier quota and budget metrics will appear here once <code className="font-mono">/api/v1/cloud/free-tier</code> syncs for the connected AWS account.
+              </div>
+            ) : (
+              <>
+                {/* Free Tier Usage Bars */}
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-semibold text-foreground flex items-center gap-1.5">
+                      <Gauge className="size-3.5 text-sky-600 dark:text-sky-400" />
+                      Free Tier Quota Utilization ({freeTierData.free_tier_usage.length})
+                    </span>
+                    <span className="text-muted-foreground">
+                      {freeTierData.free_tier_safe_mode !== false ? 'Free-Tier-Safe Mode Active' : 'Full Polling Mode'}
+                    </span>
+                  </div>
+                  {freeTierData.free_tier_usage.length === 0 ? (
+                    <div className="rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                      No active Free Tier usage items reported for this period.
+                    </div>
+                  ) : (
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {freeTierData.free_tier_usage.slice(0, 6).map((rawItem, idx) => {
+                        const item = normalizeFreeTierUsageItem(rawItem)
+                        const barPct = Math.min(100, Math.max(0, item.pct))
+                        const barColor =
+                          barPct >= 90 ? 'bg-rose-500' : barPct >= 70 ? 'bg-amber-500' : 'bg-emerald-500'
+                        return (
+                          <div
+                            key={`${item.service}-${item.usageType}-${idx}`}
+                            className="rounded-xl border border-border bg-muted/20 p-3 space-y-2"
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-foreground truncate">{item.service}</div>
+                                <div className="text-[11px] text-muted-foreground truncate font-mono">{item.usageType}</div>
+                              </div>
+                              <Badge variant="outline" className="text-[10px] shrink-0">
+                                {item.freeTierType}
+                              </Badge>
+                            </div>
+                            <div className="h-2 w-full rounded-full bg-muted overflow-hidden">
+                              <div className={`h-full rounded-full ${barColor}`} style={{ width: `${barPct}%` }} />
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono">
+                              <span>
+                                {item.actual.toFixed(2)} / {item.limit > 0 ? item.limit.toFixed(2) : '—'} {item.unit}
+                              </span>
+                              <span className="font-semibold text-foreground">{barPct.toFixed(1)}%</span>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* AWS Budgets */}
+                <div className="space-y-2.5">
+                  <div className="text-xs font-semibold text-foreground">
+                    AWS Budgets ({freeTierData.budgets.length})
+                  </div>
+                  {freeTierData.budgets.length === 0 ? (
+                    <div className="rounded-lg border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                      No AWS Budgets configured in this account yet. Create a Zero-Spend Budget in AWS Billing to get alerted before exceeding Free Tier limits.
+                    </div>
+                  ) : (
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
+                      {freeTierData.budgets.map((rawBudget, idx) => {
+                        const b = normalizeBudgetItem(rawBudget)
+                        const barPct = Math.min(100, Math.max(0, b.pct))
+                        const fmtMoney = (val: number) =>
+                          b.unit === 'USD' ? `$${val.toFixed(2)}` : `${val.toFixed(2)} ${b.unit}`
+                        return (
+                          <div key={`${b.name}-${idx}`} className="rounded-xl border border-border bg-card p-3 space-y-1.5 shadow-xs">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-semibold text-foreground truncate">{b.name}</span>
+                              <Badge variant="outline" className="text-[10px] font-mono">
+                                {b.pct.toFixed(0)}%
+                              </Badge>
+                            </div>
+                            <div className="h-1.5 w-full rounded-full bg-muted overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${barPct >= 90 ? 'bg-rose-500' : barPct >= 75 ? 'bg-amber-500' : 'bg-sky-500'}`}
+                                style={{ width: `${barPct}%` }}
+                              />
+                            </div>
+                            <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono">
+                              <span>Actual: {fmtMoney(b.actual)}</span>
+                              <span>Limit: {fmtMoney(b.limit)}</span>
+                            </div>
+                            {b.forecasted > 0 && (
+                              <div className="text-[10px] text-muted-foreground font-mono">
+                                Forecast: {fmtMoney(b.forecasted)}
+                              </div>
+                            )}
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </CardContent>
+        </Card>
       </div>
 
       <div className="mt-6">

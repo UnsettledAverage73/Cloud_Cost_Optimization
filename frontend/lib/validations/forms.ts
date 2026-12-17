@@ -32,6 +32,17 @@ export const awsRegionSchema = z
     message: 'Must be a valid AWS region identifier (e.g. us-east-1, ap-south-1)',
   })
 
+// AWS SSO Start URL regex: https://*.awsapps.com/start or valid https URL
+export const AWS_SSO_URL_REGEX = /^https:\/\/[^\s/$.?#].[^\s]*$/i
+
+export const awsSsoStartUrlSchema = z
+  .string()
+  .trim()
+  .min(1, 'IAM Identity Center Start URL is required')
+  .regex(AWS_SSO_URL_REGEX, {
+    message: 'Must be a valid HTTPS Start URL (e.g. https://d-1234567890.awsapps.com/start)',
+  })
+
 // Fleet Account Enrollment Schema
 export const enrollAccountSchema = z.object({
   account_id: awsAccountIdSchema,
@@ -47,36 +58,100 @@ export const enrollAccountSchema = z.object({
 
 export type EnrollAccountInput = z.infer<typeof enrollAccountSchema>
 
+const connectionOptionsShape = {
+  free_tier_safe_mode: z.boolean().default(true),
+  include_all_regions: z.boolean().default(true),
+  enable_cost_explorer: z.boolean().default(false),
+}
+
+export const ssoStartSchema = z.object({
+  sso_start_url: awsSsoStartUrlSchema,
+  sso_region: awsRegionSchema,
+})
+
+export type SsoStartInput = z.infer<typeof ssoStartSchema>
+
+function validateAccessKeyPair(
+  val: {
+    access_key?: string
+    secret_key?: string
+    access_key_id?: string
+    secret_access_key?: string
+  },
+  ctx: z.RefinementCtx
+) {
+  const ak = (val.access_key ?? val.access_key_id ?? '').trim()
+  const sk = (val.secret_key ?? val.secret_access_key ?? '').trim()
+
+  if (ak.length < 16) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['access_key'],
+      message: 'Access Key ID must be at least 16 characters',
+    })
+  }
+  if (sk.length < 20) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['secret_key'],
+      message: 'Secret Access Key must be at least 20 characters',
+    })
+  }
+}
+
 // Cloud Connection Form Schema (ConnectModal)
 export const connectCloudSchema = z.discriminatedUnion('auth_method', [
-  // 1. Learner Lab / Temporary STS Credentials
+  // 1. IAM AssumeRole (Free Tier / Standard Account Security Best Practice)
   z.object({
-    provider: z.literal('AWS'),
-    auth_method: z.literal('learner_lab'),
-    account_name: z.string().trim().min(2, 'Account name is required'),
-    region: awsRegionSchema,
-    access_key_id: z.string().trim().min(16, 'Access Key ID must be at least 16 characters'),
-    secret_access_key: z.string().trim().min(20, 'Secret Access Key must be at least 20 characters'),
-    session_token: z.string().trim().min(20, 'Session Token is required for Learner Lab / STS credentials'),
-  }),
-  // 2. IAM AssumeRole (Cross-Account Security Best Practice)
-  z.object({
-    provider: z.literal('AWS'),
+    provider: z.literal('AWS').default('AWS'),
     auth_method: z.literal('iam_role'),
     account_name: z.string().trim().min(2, 'Account name is required'),
     region: awsRegionSchema,
     role_arn: awsRoleArnSchema,
-    external_id: z.string().trim().optional(),
+    external_id: z.string().trim().optional().or(z.literal('')),
+    ...connectionOptionsShape,
   }),
-  // 3. Static IAM User Keys
+  // 2. AWS IAM Identity Center (SSO OIDC Device Flow)
   z.object({
-    provider: z.literal('AWS'),
-    auth_method: z.literal('keys'),
-    account_name: z.string().trim().min(2, 'Account name is required'),
-    region: awsRegionSchema,
-    access_key_id: z.string().trim().min(16, 'Access Key ID must be at least 16 characters'),
-    secret_access_key: z.string().trim().min(20, 'Secret Access Key must be at least 20 characters'),
+    provider: z.literal('AWS').default('AWS'),
+    auth_method: z.literal('sso'),
+    account_name: z.string().trim().min(2, 'Account name is required').optional().default('AWS SSO Account'),
+    region: awsRegionSchema.optional().default('us-east-1'),
+    sso_start_url: awsSsoStartUrlSchema,
+    sso_region: awsRegionSchema,
+    sso_account_id: awsAccountIdSchema.optional().or(z.literal('')),
+    sso_role_name: z.string().trim().optional().or(z.literal('')),
+    ...connectionOptionsShape,
   }),
+  // 3. Static IAM User Access Keys
+  z
+    .object({
+      provider: z.literal('AWS').default('AWS'),
+      auth_method: z.literal('keys'),
+      account_name: z.string().trim().min(2, 'Account name is required'),
+      region: awsRegionSchema,
+      access_key: z.string().trim().optional(),
+      secret_key: z.string().trim().optional(),
+      access_key_id: z.string().trim().optional(),
+      secret_access_key: z.string().trim().optional(),
+      ...connectionOptionsShape,
+    })
+    .superRefine(validateAccessKeyPair),
+  // 4. Learner Lab / Temporary STS Session Credentials
+  z
+    .object({
+      provider: z.literal('AWS').default('AWS'),
+      auth_method: z.literal('learner_lab'),
+      account_name: z.string().trim().min(2, 'Account name is required'),
+      region: awsRegionSchema,
+      access_key: z.string().trim().optional(),
+      secret_key: z.string().trim().optional(),
+      access_key_id: z.string().trim().optional(),
+      secret_access_key: z.string().trim().optional(),
+      session_token: z.string().trim().min(20, 'Session Token is required for Learner Lab / STS credentials'),
+      ...connectionOptionsShape,
+    })
+    .superRefine(validateAccessKeyPair),
 ])
 
 export type ConnectCloudInput = z.infer<typeof connectCloudSchema>

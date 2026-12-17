@@ -15,6 +15,7 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { Ec2MonitoringGrid } from './Ec2MonitoringGrid';
+import { InstanceHeatmapPanel } from './InstanceHeatmapPanel';
 import { SandboxSimulateModal } from './modals/SandboxSimulateModal';
 
 interface InstanceDetailDrawerProps {
@@ -318,10 +319,11 @@ export function InstanceDetailDrawer({
 
           {/* TABS CONTAINER */}
           <Tabs defaultValue="specs" className="w-full">
-            <TabsList className="grid w-full grid-cols-4 bg-muted/60 border border-border p-1 rounded-xl">
+            <TabsList className="grid w-full grid-cols-5 bg-muted/60 border border-border p-1 rounded-xl">
               <TabsTrigger value="specs" className="text-xs data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm font-semibold">Overview</TabsTrigger>
               <TabsTrigger value="network" className="text-xs data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm font-semibold">Network</TabsTrigger>
               <TabsTrigger value="storage" className="text-xs data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm font-semibold">Storage</TabsTrigger>
+              <TabsTrigger value="heatmap" className="text-xs data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm font-semibold">Heatmap</TabsTrigger>
               <TabsTrigger value="telemetry" className="text-xs data-[state=active]:bg-card data-[state=active]:text-foreground data-[state=active]:shadow-sm font-semibold flex items-center gap-1">
                 <span className="size-1.5 rounded-full bg-emerald-500 animate-pulse" />
                 Telemetry
@@ -630,7 +632,12 @@ export function InstanceDetailDrawer({
               })()}
             </TabsContent>
 
-            {/* TAB 4: TELEMETRY (COMPACT RESPONSIVE 2-COLUMN GRID) */}
+            {/* TAB 4: PER-INSTANCE 7x24 UTILIZATION HEATMAP */}
+            <TabsContent value="heatmap" className="space-y-4 mt-4">
+              <InstanceHeatmapPanel node={instance} apiUrl={apiUrl} compact={true} />
+            </TabsContent>
+
+            {/* TAB 5: TELEMETRY (COMPACT RESPONSIVE 2-COLUMN GRID) */}
             <TabsContent value="telemetry" className="space-y-4 mt-4">
               <Ec2MonitoringGrid
                 instanceId={instanceId}

@@ -22,8 +22,8 @@ for p in [str(_backend_dir), str(_repo_dir)]:
 try:
     from microservices.shared_state import (
         _db, _ensure_live_aws_state, _frontend_spend, _frontend_nodes,
-        _normalize_node, _frontend_alerts, _frontend_optimizations,
-        get_realtime_store
+        _frontend_categorized_nodes, _normalize_node, _frontend_alerts,
+        _frontend_optimizations, get_realtime_store
     )
     from schemas import NodeSchema
     from services.cost_analytics import (
@@ -48,8 +48,8 @@ try:
 except ImportError:
     from backend.microservices.shared_state import (
         _db, _ensure_live_aws_state, _frontend_spend, _frontend_nodes,
-        _normalize_node, _frontend_alerts, _frontend_optimizations,
-        get_realtime_store
+        _frontend_categorized_nodes, _normalize_node, _frontend_alerts,
+        _frontend_optimizations, get_realtime_store
     )
     from backend.schemas import NodeSchema
     from backend.services.cost_analytics import (
@@ -107,8 +107,53 @@ async def get_executive_summary():
 
 @router.get("/api/v1/resources/nodes", response_model=List[NodeSchema])
 @router.get("/api/nodes", response_model=List[NodeSchema])
-async def get_nodes(status: Optional[str] = None, search: Optional[str] = None):
-    return _frontend_nodes(status=status, search=search)
+async def get_nodes(
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    department: Optional[str] = None,
+    team: Optional[str] = None,
+    os_distro: Optional[str] = None,
+    os_family: Optional[str] = None,
+    region: Optional[str] = None,
+    limit: Optional[int] = None,
+    offset: int = 0,
+):
+    return _frontend_nodes(
+        status=status,
+        search=search,
+        department=department,
+        team=team,
+        os_distro=os_distro,
+        os_family=os_family,
+        region=region,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/api/v1/resources/nodes/categorized")
+async def get_categorized_nodes(
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    department: Optional[str] = None,
+    team: Optional[str] = None,
+    os_distro: Optional[str] = None,
+    os_family: Optional[str] = None,
+    region: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 50,
+):
+    return _frontend_categorized_nodes(
+        status=status,
+        search=search,
+        department=department,
+        team=team,
+        os_distro=os_distro,
+        os_family=os_family,
+        region=region,
+        page=page,
+        page_size=page_size,
+    )
 
 
 @router.get("/api/v1/resources/nodes/{instance_id}")
@@ -164,6 +209,49 @@ async def get_full_inventory():
         "daily_spend": db.get("daily_spend", []),
         "service_breakdown": db.get("service_breakdown", []),
         "summary": db.get("summary", {})
+    }
+
+
+@router.get("/api/v1/cloud/free-tier")
+async def get_cloud_free_tier():
+    _ensure_live_aws_state()
+    db = _db()
+    metadata = db.get("metadata") or {}
+    free_tier_safe_mode = bool(metadata.get("free_tier_safe_mode", True))
+    cost_explorer_enabled = bool(metadata.get("cost_explorer_enabled", False))
+    return {
+        "free_tier_usage": db.get("free_tier_usage", []),
+        "account_plan": db.get("account_plan"),
+        "budgets": db.get("budgets", []),
+        "free_tier_safe_mode": free_tier_safe_mode,
+        "cost_explorer_enabled": cost_explorer_enabled,
+        "service_errors": db.get("service_errors", []),
+        "metadata": metadata,
+    }
+
+
+@router.get("/api/v1/cloud/inventory/complete")
+async def get_complete_cloud_inventory():
+    _ensure_live_aws_state()
+    db = _db()
+    metadata = db.get("metadata") or {}
+    scanned_regions = db.get("scanned_regions") or metadata.get("scanned_regions") or [metadata.get("region", "us-east-1")]
+    return {
+        "scanned_regions": scanned_regions,
+        "universal_inventory": db.get("universal_inventory", []),
+        "lambda_functions": db.get("lambda_functions", []),
+        "dynamodb_tables": db.get("dynamodb_tables", []),
+        "ecs_clusters": db.get("ecs_clusters", []),
+        "cloudfront_distributions": db.get("cloudfront_distributions", []),
+        "route53_zones": db.get("route53_zones", []),
+        "s3_buckets": db.get("s3_buckets", []),
+        "ec2_instances": db.get("nodes", []),
+        "ebs_volumes": db.get("ebs_volumes", []),
+        "rds_instances": db.get("rds_instances", []),
+        "load_balancers": db.get("load_balancers", []),
+        "nat_gateways": db.get("nat_gateways", []),
+        "summary": db.get("summary", {}),
+        "service_errors": db.get("service_errors", []),
     }
 
 

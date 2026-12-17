@@ -158,4 +158,102 @@ describe('Zustand Dashboard Store & Caching Orchestrator', () => {
     // Verify existing nodes were NOT wiped
     expect(useDashboardStore.getState().nodes).toEqual(existingNodes)
   })
+
+  it('fetches and stores Free Tier and Complete Multi-Region Inventory data gracefully', async () => {
+    useDashboardStore.setState({
+      connectionReady: true,
+      connectionState: { connected: true, status: 'success', message: 'Connected' },
+      freeTierData: null,
+      completeInventory: null,
+    })
+
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/api/v1/cloud/free-tier')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              free_tier_usage: [
+                {
+                  service: 'AmazonEC2',
+                  usage_type: 'BoxUsage:t2.micro',
+                  limit: 750,
+                  actual_usage: 120,
+                  unit: 'Hrs',
+                  free_tier_type: '12MonthsFree',
+                },
+              ],
+              account_plan: { account_plan_type: 'FREE', plan_label: 'AWS Free Plan' },
+              budgets: [{ name: 'Zero-Spend', limit: 1, actual_spend: 0 }],
+              free_tier_safe_mode: true,
+              cost_explorer_enabled: false,
+            }),
+        })
+      }
+      if (url.includes('/api/v1/cloud/inventory/complete')) {
+        return Promise.resolve({
+          ok: true,
+          json: () =>
+            Promise.resolve({
+              scanned_regions: ['us-east-1', 'ap-south-1'],
+              universal_inventory: [{ service: 's3', name: 'my-bucket', region: 'us-east-1' }],
+              lambda_functions: [{ function_name: 'fn-cost-alert', runtime: 'python3.12', region: 'us-east-1' }],
+              dynamodb_tables: [{ table_name: 'sessions', region: 'ap-south-1' }],
+              ecs_clusters: [],
+              cloudfront_distributions: [],
+              route53_zones: [{ id: 'Z123', name: 'example.com' }],
+            }),
+        })
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+    }) as any
+
+    const apiUrl = (path: string) => `http://localhost:8000${path}`
+    await useDashboardStore.getState().fetchData(apiUrl, true)
+
+    const state = useDashboardStore.getState()
+    expect(state.freeTierData?.account_plan?.account_plan_type).toBe('FREE')
+    expect(state.freeTierData?.free_tier_usage).toHaveLength(1)
+    expect(state.freeTierData?.budgets).toHaveLength(1)
+    expect(state.completeInventory?.scanned_regions).toEqual(['us-east-1', 'ap-south-1'])
+    expect(state.completeInventory?.lambda_functions).toHaveLength(1)
+    expect(state.completeInventory?.dynamodb_tables).toHaveLength(1)
+    expect(state.completeInventory?.route53_zones).toHaveLength(1)
+    expect(state.dataSources['free_tier']?.status).toBe('ready')
+    expect(state.dataSources['complete_inventory']?.status).toBe('ready')
+  })
+
+  it('degrades gracefully when free-tier or complete inventory endpoints return 404', async () => {
+    useDashboardStore.setState({
+      connectionReady: true,
+      connectionState: { connected: true, status: 'success', message: 'Connected' },
+      freeTierData: null,
+      completeInventory: null,
+    })
+
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/api/v1/cloud/free-tier') || url.includes('/api/v1/cloud/inventory/complete')) {
+        return Promise.resolve({
+          ok: false,
+          status: 404,
+          json: () => Promise.resolve({ detail: 'Not found' }),
+        })
+      }
+      if (url.includes('/api/v1/dashboard/summary')) {
+        return Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ monthly_spend: 0, running_nodes: 0, total_nodes: 0, wasted_monthly_spend: 0, critical_security_risks: 0 }),
+        })
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([]) })
+    }) as any
+
+    const apiUrl = (path: string) => `http://localhost:8000${path}`
+    await useDashboardStore.getState().fetchData(apiUrl, true)
+
+    const state = useDashboardStore.getState()
+    expect(state.dataSources['summary']?.status).toBe('ready')
+    expect(state.dataSources['free_tier']?.status).toBe('partial')
+    expect(state.dataSources['complete_inventory']?.status).toBe('partial')
+  })
 })

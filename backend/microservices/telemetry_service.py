@@ -23,21 +23,25 @@ for p in [str(_backend_dir), str(_repo_dir)]:
 try:
     from microservices.shared_state import (
         _db, _ensure_live_aws_state, _live_instance_telemetry,
-        _frontend_telemetry, _build_aws_session, _saved_credentials
+        _frontend_telemetry, _frontend_nodes, _normalize_node,
+        _build_aws_session, _saved_credentials
     )
     from schemas import IngestionPayload
     from database.connection import SyncSessionLocal
     from database.models import ConnectedAWSAccount, ResourceTelemetry, CloudResource
     from services.telemetry_streamer import telemetry_hub
+    from services.instance_heatmap import build_instance_heatmap, build_fleet_instance_heatmaps
 except ImportError:
     from backend.microservices.shared_state import (
         _db, _ensure_live_aws_state, _live_instance_telemetry,
-        _frontend_telemetry, _build_aws_session, _saved_credentials
+        _frontend_telemetry, _frontend_nodes, _normalize_node,
+        _build_aws_session, _saved_credentials
     )
     from backend.schemas import IngestionPayload
     from backend.database.connection import SyncSessionLocal
     from backend.database.models import ConnectedAWSAccount, ResourceTelemetry, CloudResource
     from backend.services.telemetry_streamer import telemetry_hub
+    from backend.services.instance_heatmap import build_instance_heatmap, build_fleet_instance_heatmaps
 
 router = APIRouter(tags=["Telemetry & Streaming Microservice"])
 
@@ -210,6 +214,54 @@ async def ingest_agent_telemetry(payload: dict):
 # =========================================================================
 # 2. QUERY & STREAMING METRICS
 # =========================================================================
+
+@router.get("/api/v1/telemetry/heatmaps/fleet")
+async def get_fleet_instance_heatmaps(
+    status: Optional[str] = None,
+    search: Optional[str] = None,
+    department: Optional[str] = None,
+    os_distro: Optional[str] = None,
+    region: Optional[str] = None,
+    page: int = 1,
+    page_size: int = 50,
+):
+    filtered_nodes = _frontend_nodes(
+        status=status,
+        search=search,
+        department=department,
+        os_distro=os_distro,
+        region=region,
+    )
+    return build_fleet_instance_heatmaps(
+        filtered_nodes,
+        buffers=telemetry_hub.buffers,
+        page=page,
+        page_size=page_size,
+    )
+
+
+@router.get("/api/v1/telemetry/{instance_id}/heatmap")
+async def get_instance_heatmap(
+    instance_id: str,
+    days: int = 7,
+    live_cw: bool = True,
+):
+    _ensure_live_aws_state()
+    raw_node = next((n for n in _db().get("nodes", []) if n.get("instance_id") == instance_id), None)
+    node = _normalize_node(raw_node) if raw_node else {"instance_id": instance_id, "name": instance_id}
+    aws_session = _build_aws_session() if live_cw else None
+    aws_region = node.get("region") or (_saved_credentials() or {}).get("region") or os.environ.get("AWS_REGION", "us-east-1")
+    hub_points = list(telemetry_hub.buffers.get(instance_id, []))
+    return build_instance_heatmap(
+        instance_id=instance_id,
+        node=node,
+        session=aws_session,
+        region=aws_region,
+        days=days,
+        live_cw=live_cw,
+        hub_points=hub_points or None,
+    )
+
 
 @router.get("/api/v1/telemetry/{instance_id}")
 async def get_instance_telemetry(instance_id: str):

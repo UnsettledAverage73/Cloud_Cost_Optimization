@@ -17,6 +17,8 @@ import type {
   ConnectedAccount,
   CloudProfile,
   DataSourceCoverage,
+  FreeTierOverviewData,
+  CompleteInventoryData,
 } from '@/types/dashboard'
 
 export const PROFILE_STORAGE_KEY = 'cloudpulse_remembered_profile'
@@ -47,9 +49,17 @@ export function getStoredConnection(): ConnectionState | null {
         status: parsed.status || (parsed.connected ? 'success' : 'disconnected'),
         message: parsed.message || '',
         provider: parsed.provider,
+        account_id: parsed.account_id,
         account_name: parsed.account_name,
         region: parsed.region,
         role_arn: parsed.role_arn,
+        external_id: parsed.external_id,
+        auth_method: parsed.auth_method,
+        sso_start_url: parsed.sso_start_url,
+        sso_region: parsed.sso_region,
+        free_tier_safe_mode: parsed.free_tier_safe_mode,
+        include_all_regions: parsed.include_all_regions,
+        enable_cost_explorer: parsed.enable_cost_explorer,
         access_mode: parsed.access_mode || 'live',
         warning: parsed.warning || '',
       }
@@ -157,6 +167,10 @@ export interface DashboardStoreState {
   setSecurityAudit: (audit: SecurityAudit | null) => void
   applied: string[]
   setApplied: (applied: string[] | ((prev: string[]) => string[])) => void
+  freeTierData: FreeTierOverviewData | null
+  setFreeTierData: (data: FreeTierOverviewData | null) => void
+  completeInventory: CompleteInventoryData | null
+  setCompleteInventory: (data: CompleteInventoryData | null) => void
 
   // Selected Node Details
   selectedNode: ComputeNode | null
@@ -341,6 +355,8 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
         optimizations: [],
         securityAudit: null,
         applied: [],
+        freeTierData: null,
+        completeInventory: null,
         dataSources: {},
         dataError: 'Account disconnected.',
       })
@@ -366,6 +382,10 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
       set((prev) => ({
         applied: typeof applied === 'function' ? applied(prev.applied) : applied,
       })),
+    freeTierData: null,
+    setFreeTierData: (freeTierData) => set({ freeTierData }),
+    completeInventory: null,
+    setCompleteInventory: (completeInventory) => set({ completeInventory }),
 
     // Selected Node Details
     selectedNode: null,
@@ -467,6 +487,8 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
           optimizations: [],
           securityAudit: null,
           applied: [],
+          freeTierData: null,
+          completeInventory: null,
           dataSources: {},
           dataError: 'Connect an AWS account to load live data.',
           loading: false,
@@ -521,6 +543,8 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
         optimizations: fetchLive('/api/v1/optimizations'),
         security: fetchLive('/api/v1/security/audit'),
         applied: fetchLive('/api/optimizations/applied'),
+        free_tier: fetchLive('/api/v1/cloud/free-tier'),
+        complete_inventory: fetchLive('/api/v1/cloud/inventory/complete'),
       }
 
       try {
@@ -655,10 +679,90 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
           updatedSources['applied'] = { status: 'error' }
         }
 
-        // Record any errors without overwriting valid data
+        // AWS Free Tier & Budgets (graceful optional support)
+        if (resolved.free_tier && typeof resolved.free_tier === 'object') {
+          set({
+            freeTierData: {
+              free_tier_usage: Array.isArray(resolved.free_tier.free_tier_usage)
+                ? resolved.free_tier.free_tier_usage
+                : [],
+              account_plan: resolved.free_tier.account_plan || null,
+              budgets: Array.isArray(resolved.free_tier.budgets)
+                ? resolved.free_tier.budgets
+                : [],
+              free_tier_safe_mode: resolved.free_tier.free_tier_safe_mode,
+              cost_explorer_enabled: resolved.free_tier.cost_explorer_enabled,
+              service_errors: resolved.free_tier.service_errors,
+              metadata: resolved.free_tier.metadata,
+            },
+          })
+          updatedSources['free_tier'] = { status: 'ready' }
+        } else if (get().freeTierData) {
+          updatedSources['free_tier'] = { status: 'ready' }
+        } else {
+          set({ freeTierData: null })
+          updatedSources['free_tier'] = { status: 'partial' }
+        }
+
+        // Complete Multi-Region Cloud Inventory (graceful optional support)
+        if (resolved.complete_inventory && typeof resolved.complete_inventory === 'object') {
+          set({
+            completeInventory: {
+              scanned_regions: Array.isArray(resolved.complete_inventory.scanned_regions)
+                ? resolved.complete_inventory.scanned_regions
+                : [],
+              universal_inventory: Array.isArray(resolved.complete_inventory.universal_inventory)
+                ? resolved.complete_inventory.universal_inventory
+                : [],
+              lambda_functions: Array.isArray(resolved.complete_inventory.lambda_functions)
+                ? resolved.complete_inventory.lambda_functions
+                : [],
+              dynamodb_tables: Array.isArray(resolved.complete_inventory.dynamodb_tables)
+                ? resolved.complete_inventory.dynamodb_tables
+                : [],
+              ecs_clusters: Array.isArray(resolved.complete_inventory.ecs_clusters)
+                ? resolved.complete_inventory.ecs_clusters
+                : [],
+              cloudfront_distributions: Array.isArray(resolved.complete_inventory.cloudfront_distributions)
+                ? resolved.complete_inventory.cloudfront_distributions
+                : [],
+              route53_zones: Array.isArray(resolved.complete_inventory.route53_zones)
+                ? resolved.complete_inventory.route53_zones
+                : [],
+              s3_buckets: Array.isArray(resolved.complete_inventory.s3_buckets)
+                ? resolved.complete_inventory.s3_buckets
+                : [],
+              ec2_instances: Array.isArray(resolved.complete_inventory.ec2_instances)
+                ? resolved.complete_inventory.ec2_instances
+                : [],
+              ebs_volumes: Array.isArray(resolved.complete_inventory.ebs_volumes)
+                ? resolved.complete_inventory.ebs_volumes
+                : [],
+              rds_instances: Array.isArray(resolved.complete_inventory.rds_instances)
+                ? resolved.complete_inventory.rds_instances
+                : [],
+              load_balancers: Array.isArray(resolved.complete_inventory.load_balancers)
+                ? resolved.complete_inventory.load_balancers
+                : [],
+              nat_gateways: Array.isArray(resolved.complete_inventory.nat_gateways)
+                ? resolved.complete_inventory.nat_gateways
+                : [],
+              summary: resolved.complete_inventory.summary || {},
+              service_errors: resolved.complete_inventory.service_errors,
+            },
+          })
+          updatedSources['complete_inventory'] = { status: 'ready' }
+        } else if (get().completeInventory) {
+          updatedSources['complete_inventory'] = { status: 'ready' }
+        } else {
+          set({ completeInventory: null })
+          updatedSources['complete_inventory'] = { status: 'partial' }
+        }
+
+        // Record any errors without overwriting valid or gracefully degraded data
         failed.forEach((item) => {
-          if (item.key === 'summary' && updatedSources['summary']?.status === 'partial') {
-            updatedSources['summary'].error = item.error
+          if (updatedSources[item.key]?.status === 'partial') {
+            updatedSources[item.key].error = item.error
             return
           }
           if (updatedSources[item.key]?.status !== 'ready') {
