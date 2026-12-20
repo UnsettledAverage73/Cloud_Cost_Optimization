@@ -32,6 +32,8 @@ services:
           property: connectionString
       - key: PYTHONPATH
         value: "/opt/render/project/src:/opt/render/project/src/backend"
+      - key: ALLOWED_ORIGINS
+        value: "https://cloud-cost-optimization-frontend.onrender.com"
       - key: GROQ_API_KEY
         sync: false
       - key: MISTRAL_API_KEY
