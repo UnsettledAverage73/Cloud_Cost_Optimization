@@ -146,7 +146,17 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Enable CORS with secure origins per W3C specification
+# 1. OWASP & Google Security Headers Middleware
+app.add_middleware(SecurityHeadersMiddleware)
+
+# 2. Production Sliding-Window Rate Limiter
+app.add_middleware(RateLimitMiddleware)
+
+# 3. Google SRE Correlation ID and Process Time Middleware
+app.add_middleware(CorrelationIdMiddleware)
+
+# Keep CORS outermost so browser clients receive CORS headers on errors and
+# preflight requests, including responses produced by other middleware.
 _cors_origins_env = os.getenv("ALLOWED_ORIGINS", "")
 if _cors_origins_env:
     _allowed_cors_origins = [orig.strip() for orig in _cors_origins_env.split(",") if orig.strip()]
@@ -166,15 +176,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-# 1. OWASP & Google Security Headers Middleware
-app.add_middleware(SecurityHeadersMiddleware)
-
-# 2. Production Sliding-Window Rate Limiter
-app.add_middleware(RateLimitMiddleware)
-
-# 3. Google SRE Correlation ID and Process Time Middleware
-app.add_middleware(CorrelationIdMiddleware)
 
 # Mount SRE Health Probes (/healthz, /readyz, /metrics)
 app.include_router(health_router)
