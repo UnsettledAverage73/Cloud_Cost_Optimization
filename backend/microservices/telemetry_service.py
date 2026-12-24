@@ -8,10 +8,15 @@ WebSocket live feeds, TimescaleDB hypertable persistence, and fleet telemetry st
 import os
 import sys
 import uuid
+import json
+import hmac
+import asyncio
+import urllib.request
+from urllib.parse import urlparse
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List
-from fastapi import FastAPI, APIRouter, HTTPException, status, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, APIRouter, HTTPException, status, WebSocket, WebSocketDisconnect, Request
 from fastapi.middleware.cors import CORSMiddleware
 
 _backend_dir = Path(__file__).resolve().parent.parent
@@ -439,6 +444,236 @@ async def list_agent_hosts():
             "hosts": [],
             "message": f"Host-agent database unavailable: {exc}",
         }
+
+
+# =========================================================================
+# 3. PERSISTENT TCP WEBSOCKET EVENT STREAM & AWS EVENTBRIDGE/SNS WEBHOOK
+# =========================================================================
+
+def _get_event_bus():
+    try:
+        from services.event_bus import realtime_event_bus
+    except ImportError:
+        from backend.services.event_bus import realtime_event_bus
+    return realtime_event_bus
+
+
+def _verify_webhook_secret(request: Request) -> bool:
+    configured = (os.getenv("AWS_WEBHOOK_SECRET") or os.getenv("WEBHOOK_SECRET") or "").strip()
+    if not configured:
+        return True
+    provided = (
+        request.headers.get("X-CloudPulse-Webhook-Secret")
+        or request.headers.get("X-Webhook-Secret")
+        or request.query_params.get("secret")
+        or ""
+    ).strip()
+    return bool(provided) and hmac.compare_digest(configured, provided)
+
+
+def _is_valid_sns_subscribe_url(url: str) -> bool:
+    try:
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").lower()
+        return (
+            parsed.scheme == "https"
+            and host.startswith("sns.")
+            and host.endswith(".amazonaws.com")
+        )
+    except Exception:
+        return False
+
+
+@router.websocket("/ws/events")
+async def stream_realtime_events(websocket: WebSocket, session_id: Optional[str] = None):
+    """
+    Persistent full-duplex TCP WebSocket stream pushing live EC2 state transitions,
+    AWS EventBridge/SNS webhook events, and auto-shutdown confirmations in real time.
+    Sends JSON PING heartbeats every 25s so proxies never drop the idle TCP socket.
+    """
+    bus = _get_event_bus()
+    await bus.register(websocket, session_id=session_id)
+
+    async def _heartbeat():
+        while True:
+            await asyncio.sleep(25)
+            await websocket.send_json({
+                "type": "PING",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            })
+
+    hb_task = asyncio.create_task(_heartbeat())
+    try:
+        while True:
+            raw = await websocket.receive_text()
+            try:
+                msg = json.loads(raw)
+                if msg.get("type") == "PING":
+                    await websocket.send_json({
+                        "type": "PONG",
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    })
+            except Exception:
+                pass
+    except (WebSocketDisconnect, Exception):
+        pass
+    finally:
+        hb_task.cancel()
+        bus.unregister(websocket, session_id=session_id)
+
+
+@router.post("/api/v2/webhooks/aws-events")
+async def receive_aws_state_webhook(request: Request):
+    """
+    Real-time webhook for:
+      1. AWS EventBridge API Destination (`EC2 Instance State-change Notification`)
+      2. AWS SNS HTTP/HTTPS subscription (`SubscriptionConfirmation` + `Notification`)
+      3. Direct JSON webhook (`{"instance_id": "i-...", "state": "stopped", ...}`)
+    Updates cached inventory state immediately, clears stale CloudWatch buffers on stop,
+    and broadcasts over persistent TCP WebSocket `/ws/events` to matching connected clients.
+    """
+    if not _verify_webhook_secret(request):
+        raise HTTPException(status_code=403, detail="Invalid webhook secret.")
+
+    try:
+        body = await request.json()
+    except Exception:
+        raw_text = (await request.body()).decode("utf-8", errors="ignore")
+        try:
+            body = json.loads(raw_text)
+        except Exception:
+            raise HTTPException(status_code=400, detail="Invalid JSON webhook payload.")
+
+    # Handle AWS SNS SubscriptionConfirmation safely (strictly allow amazonaws.com SNS host)
+    sns_type = request.headers.get("x-amz-sns-message-type") or body.get("Type")
+    if sns_type == "SubscriptionConfirmation":
+        sub_url = str(body.get("SubscribeURL") or "")
+        if not _is_valid_sns_subscribe_url(sub_url):
+            raise HTTPException(status_code=400, detail="Invalid SNS SubscribeURL host.")
+        confirmed = False
+        try:
+            with urllib.request.urlopen(sub_url, timeout=5) as resp:
+                confirmed = resp.status in (200, 204)
+        except Exception as exc:
+            raise HTTPException(status_code=502, detail=f"Failed to confirm SNS subscription: {exc}")
+        return {"status": "subscription_confirmed" if confirmed else "pending", "confirmed": confirmed}
+
+    # Unwrap SNS Notification envelope if present
+    event_payload = body
+    if sns_type == "Notification" and isinstance(body.get("Message"), str):
+        try:
+            event_payload = json.loads(body["Message"])
+        except Exception:
+            event_payload = body
+
+    # Parse EventBridge EC2 State-change Notification OR direct JSON
+    detail = event_payload.get("detail") if isinstance(event_payload.get("detail"), dict) else {}
+    instance_id = (
+        detail.get("instance-id")
+        or detail.get("instance_id")
+        or event_payload.get("instance_id")
+        or event_payload.get("instance-id")
+    )
+    new_state = (
+        detail.get("state")
+        or event_payload.get("state")
+    )
+    account_id = event_payload.get("account") or event_payload.get("account_id")
+    region = event_payload.get("region")
+    source_name = event_payload.get("source") or "aws_webhook"
+
+    if not instance_id or not new_state:
+        return {
+            "status": "ignored",
+            "reason": "Payload does not contain instance_id and state.",
+        }
+
+    clean_state = str(new_state).lower().strip()
+
+    try:
+        from microservices.shared_state import update_instance_state_everywhere
+    except ImportError:
+        from backend.microservices.shared_state import update_instance_state_everywhere
+
+    update_res = update_instance_state_everywhere(
+        instance_id=instance_id,
+        new_state=clean_state,
+        account_id=account_id,
+        region=region,
+    )
+
+    # Clear stale live telemetry buffer immediately when instance stops/terminates
+    if clean_state in ("stopped", "terminated", "shutting-down"):
+        telemetry_hub.buffers[instance_id].clear()
+        telemetry_hub.sources[instance_id] = "stopped"
+        telemetry_hub.instance_states[instance_id] = clean_state
+    else:
+        telemetry_hub.instance_states[instance_id] = clean_state
+
+    # Push live event immediately over persistent TCP WebSocket
+    bus = _get_event_bus()
+    event = bus.build_instance_state_event(
+        instance_id=instance_id,
+        state=clean_state,
+        previous_state=update_res.get("previous_state"),
+        region=region,
+        account_id=account_id,
+        source=source_name,
+    )
+    matched_sessions = update_res.get("matched_session_ids") or None
+    delivered = await bus.broadcast(event, target_session_ids=matched_sessions if matched_sessions else None)
+
+    return {
+        "status": "processed",
+        "event": event,
+        "inventory_records_updated": update_res.get("updated_count", 0),
+        "websocket_clients_notified": delivered,
+        "protocol": "websocket/tcp",
+    }
+
+
+@router.get("/api/v2/webhooks/events")
+async def list_recent_realtime_events(request: Request, limit: int = 50):
+    try:
+        from core.session_ctx import current_session_id
+    except ImportError:
+        from backend.core.session_ctx import current_session_id
+    sid = current_session_id.get()
+    bus = _get_event_bus()
+    return {
+        "status": "success",
+        "connected_tcp_clients": bus.connected_client_count(),
+        "events": bus.get_recent_events(session_id=sid, limit=limit),
+    }
+
+
+@router.get("/api/v2/webhooks/aws-events/setup")
+async def get_aws_eventbridge_webhook_setup():
+    """Returns ready-to-use AWS EventBridge + API Destination config pointing at this backend."""
+    try:
+        from services.notification_engine import FinOpsNotificationEngine
+        api_base = FinOpsNotificationEngine.get_api_base_url()
+    except Exception:
+        api_base = os.getenv("RENDER_EXTERNAL_URL", "https://cloud-cost-optimization.onrender.com").rstrip("/")
+
+    webhook_url = f"{api_base}/api/v2/webhooks/aws-events"
+    event_pattern = {
+        "source": ["aws.ec2"],
+        "detail-type": ["EC2 Instance State-change Notification"],
+    }
+    return {
+        "webhook_url": webhook_url,
+        "websocket_url": webhook_url.replace("https://", "wss://").replace("http://", "ws://").replace("/api/v2/webhooks/aws-events", "/ws/events"),
+        "optional_secret_header": "X-CloudPulse-Webhook-Secret",
+        "env_var": "AWS_WEBHOOK_SECRET",
+        "eventbridge_pattern": event_pattern,
+        "aws_cli_setup": [
+            "aws events create-connection --name cloudpulse-webhook-conn --authorization-type API_KEY --auth-parameters '{\"ApiKeyAuthParameters\":{\"ApiKeyName\":\"X-CloudPulse-Webhook-Secret\",\"ApiKeyValue\":\"<YOUR_SECRET>\"}}'",
+            f"aws events create-api-destination --name cloudpulse-ec2-webhook --connection-arn <CONN_ARN> --invocation-endpoint '{webhook_url}' --http-method POST",
+            "aws events put-rule --name cloudpulse-ec2-state-change --event-pattern '" + json.dumps(event_pattern) + "'",
+            "aws events put-targets --rule cloudpulse-ec2-state-change --targets 'Id=1,Arn=<API_DEST_ARN>,RoleArn=<EVENTBRIDGE_INVOKE_ROLE_ARN>'",
+        ],
+    }
 
 
 # Standalone Microservice FastAPI App definition

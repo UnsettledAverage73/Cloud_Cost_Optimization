@@ -45,6 +45,7 @@ export const DashboardHeader = memo(function DashboardHeader({
   const setLight = useDashboardStore((s) => s.setLight)
   const autoRefresh = useDashboardStore((s) => s.autoRefresh)
   const toggleAutoRefresh = useDashboardStore((s) => s.toggleAutoRefresh)
+  const realtimeConnected = useDashboardStore((s) => s.realtimeConnected)
   const syncing = useDashboardStore((s) => s.syncing)
   const storeFetchData = useDashboardStore((s) => s.fetchData)
   const connectionState = useDashboardStore((s) => s.connectionState)
@@ -234,6 +235,25 @@ export const DashboardHeader = memo(function DashboardHeader({
         >
           {currency === 'USD' ? '$' : '₹'}
         </Button>
+
+        {/* Live TCP WebSocket Status Badge */}
+        {isConnected && (
+          <div
+            className={`hidden xl:flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-mono font-medium ${
+              realtimeConnected
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+            }`}
+            title={
+              realtimeConnected
+                ? 'Persistent TCP WebSocket connected — receiving instant EC2 state-change webhooks'
+                : 'TCP WebSocket reconnecting — polling fallback active'
+            }
+          >
+            <span className={`size-1.5 rounded-full ${realtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
+            <span>{realtimeConnected ? 'TCP Live' : 'Polling'}</span>
+          </div>
+        )}
 
         {/* Auto-Refresh Toggle */}
         <Button

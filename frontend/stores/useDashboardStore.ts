@@ -194,9 +194,12 @@ export interface DashboardStoreState {
   dataError: string
   setDataError: (err: string) => void
 
-  // Caching mechanism
+  // Caching mechanism & real-time TCP event stream status
   lastFetchedAt: number | null
   cacheTtlMs: number
+  realtimeConnected: boolean
+  setRealtimeConnected: (connected: boolean) => void
+  applyInstanceStateUpdate: (instanceId: string, state: string, meta?: { region?: string | null }) => void
   invalidateCache: () => void
   revokeSecurityGroupLocally: (groupId: string) => void
 
@@ -422,9 +425,71 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
     dataError: '',
     setDataError: (dataError) => set({ dataError }),
 
-    // Caching
+    // Caching & real-time TCP event stream status
     lastFetchedAt: null,
     cacheTtlMs: 20000, // 20s caching to prevent rapid duplicate fetches
+    realtimeConnected: false,
+    setRealtimeConnected: (realtimeConnected) => set({ realtimeConnected }),
+    applyInstanceStateUpdate: (instanceId, nextState) =>
+      set((prev) => {
+        const cleanState = String(nextState).toLowerCase().trim()
+        let changed = false
+        const updatedNodes = prev.nodes.map((node) => {
+          if (node.instance_id === instanceId) {
+            if (node.state !== cleanState) changed = true
+            return { ...node, state: cleanState }
+          }
+          return node
+        })
+
+        const runningCount = updatedNodes.filter((n) => String(n.state || '').toLowerCase() === 'running').length
+        const updatedSummary = prev.summary
+          ? {
+              ...prev.summary,
+              total_nodes: updatedNodes.length,
+              running_nodes: runningCount,
+              stopped_nodes: Math.max(0, updatedNodes.length - runningCount),
+              last_synced: new Date().toISOString(),
+            }
+          : prev.summary
+
+        const updatedSelectedNode =
+          prev.selectedNode && prev.selectedNode.instance_id === instanceId
+            ? { ...prev.selectedNode, state: cleanState }
+            : prev.selectedNode
+
+        const updatedSelectedDetail =
+          prev.selectedNodeDetail && prev.selectedNodeDetail.instance_id === instanceId
+            ? { ...prev.selectedNodeDetail, state: cleanState }
+            : prev.selectedNodeDetail
+
+        const updatedComplete = prev.completeInventory
+          ? {
+              ...prev.completeInventory,
+              ec2_instances: Array.isArray(prev.completeInventory.ec2_instances)
+                ? prev.completeInventory.ec2_instances.map((inst: any) =>
+                    inst?.instance_id === instanceId ? { ...inst, state: cleanState } : inst
+                  )
+                : prev.completeInventory.ec2_instances,
+              universal_inventory: Array.isArray(prev.completeInventory.universal_inventory)
+                ? prev.completeInventory.universal_inventory.map((item: any) =>
+                    item?.resource_id === instanceId || item?.instance_id === instanceId
+                      ? { ...item, state: cleanState }
+                      : item
+                  )
+                : prev.completeInventory.universal_inventory,
+            }
+          : prev.completeInventory
+
+        if (!changed && !updatedSelectedNode && !updatedComplete) return prev
+        return {
+          nodes: updatedNodes,
+          summary: updatedSummary,
+          selectedNode: updatedSelectedNode,
+          selectedNodeDetail: updatedSelectedDetail,
+          completeInventory: updatedComplete,
+        }
+      }),
     invalidateCache: () => set({ lastFetchedAt: null }),
     revokeSecurityGroupLocally: (groupId: string) => {
       set((prev) => {

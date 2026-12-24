@@ -206,6 +206,68 @@ def _db() -> Dict[str, Any]:
     return get_realtime_store()
 
 
+def update_instance_state_everywhere(
+    instance_id: str,
+    new_state: str,
+    account_id: Optional[str] = None,
+    region: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Updates an instance's state across matching isolated session buckets and global store
+    (only matching buckets that own the instance or account_id, preserving session isolation).
+    Invalidates cache timestamps so subsequent full refreshes pull fresh AWS data.
+    Returns matched session IDs (None represents global store) and previous state if known.
+    """
+    global _last_live_refresh_time
+    clean_state = str(new_state).lower().strip()
+    matched_sessions = set()
+    previous_state: Optional[str] = None
+    updated_count = 0
+
+    def _apply_to_store(store: Dict[str, Any], meta_account: Optional[str] = None) -> bool:
+        nonlocal previous_state, updated_count
+        if account_id and meta_account and str(meta_account) != str(account_id):
+            return False
+        hit = False
+        for node in store.get("nodes", []):
+            if node.get("instance_id") == instance_id:
+                if previous_state is None:
+                    previous_state = node.get("state")
+                node["state"] = clean_state
+                if region and not node.get("region"):
+                    node["region"] = region
+                updated_count += 1
+                hit = True
+        if hit:
+            nodes = store.get("nodes", [])
+            running = sum(1 for n in nodes if str(n.get("state", "")).lower() == "running")
+            summary = store.setdefault("summary", {})
+            summary["total_nodes"] = len(nodes)
+            summary["running_nodes"] = running
+            summary["stopped_nodes"] = max(0, len(nodes) - running)
+            summary["last_synced"] = datetime.now(timezone.utc).isoformat()
+        return hit
+
+    with _SESSION_LOCK:
+        for sid, bucket in list(_session_buckets.items()):
+            cred_acct = (bucket.get("active_credential") or {}).get("account_id") or (bucket["store"].get("metadata") or {}).get("account_id")
+            if _apply_to_store(bucket["store"], cred_acct):
+                bucket["last_live_refresh_time"] = 0.0
+                matched_sessions.add(sid)
+
+    global_store = get_realtime_store()
+    global_acct = (active_credentials.get("default") or {}).get("account_id") or (global_store.get("metadata") or {}).get("account_id")
+    if _apply_to_store(global_store, global_acct):
+        _last_live_refresh_time = 0.0
+        matched_sessions.add(None)
+
+    return {
+        "updated_count": updated_count,
+        "previous_state": previous_state,
+        "matched_session_ids": matched_sessions,
+    }
+
+
 def _get_vault():
     try:
         from core.secrets import secret_vault

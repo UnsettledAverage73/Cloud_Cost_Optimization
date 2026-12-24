@@ -100,6 +100,17 @@ except ImportError:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    # Register ASGI event loop for thread-safe TCP WebSocket event pushes
+    try:
+        import asyncio as _asyncio
+        try:
+            from services.event_bus import realtime_event_bus
+        except ImportError:
+            from backend.services.event_bus import realtime_event_bus
+        realtime_event_bus.set_event_loop(_asyncio.get_running_loop())
+    except Exception:
+        pass
+
     # Emit production-readiness diagnostics at startup
     for warning in settings.validate_production_readiness():
         print(f"⚠️ Production readiness notice: {warning}")

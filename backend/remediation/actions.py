@@ -367,12 +367,22 @@ class SafeRemediationExecutor:
         # Step 3: Stop instance
         stop_resp = ec2.stop_instances(InstanceIds=[instance_id])
         stopping = stop_resp.get("StoppingInstances", [])
-        # Immediately reflect new EC2 state in cached inventory so UI never stays stale at "running"
+        # Immediately reflect new EC2 state across sessions and broadcast over TCP WebSocket
         try:
-            from microservices.shared_state import _db
-            for n in _db().get("nodes", []):
-                if n.get("instance_id") == instance_id:
-                    n["state"] = "stopping"
+            from microservices.shared_state import update_instance_state_everywhere
+            from services.telemetry_streamer import telemetry_hub
+            from services.event_bus import realtime_event_bus
+            upd = update_instance_state_everywhere(instance_id, "stopping", region=self.region)
+            telemetry_hub.instance_states[instance_id] = "stopping"
+            targets = upd.get("matched_session_ids") or None
+            realtime_event_bus.publish_instance_state_sync(
+                instance_id=instance_id,
+                state="stopping",
+                previous_state=cur_state,
+                region=self.region,
+                source="ec2_remediation",
+                target_session_ids=targets,
+            )
         except Exception:
             pass
         return {
@@ -395,10 +405,20 @@ class SafeRemediationExecutor:
             "FinOps:RemediatedAt": datetime.now(timezone.utc).isoformat(),
         })
         try:
-            from microservices.shared_state import _db
-            for n in _db().get("nodes", []):
-                if n.get("instance_id") == instance_id:
-                    n["state"] = "pending"
+            from microservices.shared_state import update_instance_state_everywhere
+            from services.telemetry_streamer import telemetry_hub
+            from services.event_bus import realtime_event_bus
+            upd = update_instance_state_everywhere(instance_id, "pending", region=self.region)
+            telemetry_hub.instance_states[instance_id] = "pending"
+            targets = upd.get("matched_session_ids") or None
+            realtime_event_bus.publish_instance_state_sync(
+                instance_id=instance_id,
+                state="pending",
+                previous_state="stopped",
+                region=self.region,
+                source="ec2_remediation",
+                target_session_ids=targets,
+            )
         except Exception:
             pass
         return {

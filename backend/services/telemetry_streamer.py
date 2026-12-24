@@ -181,9 +181,30 @@ class TelemetryHub:
         Returns metadata describing the exact source and state — never invents datapoints.
         """
         live_state = fetch_real_aws_instance_state(instance_id, session=session, region_name=region_name)
+        prev_known = self.instance_states.get(instance_id) or (instance_state.lower() if instance_state else None)
         resolved_state = live_state or (instance_state.lower() if instance_state else None)
         if resolved_state:
             self.instance_states[instance_id] = resolved_state
+            if live_state and prev_known and live_state != prev_known:
+                try:
+                    try:
+                        from microservices.shared_state import update_instance_state_everywhere
+                        from services.event_bus import realtime_event_bus
+                    except ImportError:
+                        from backend.microservices.shared_state import update_instance_state_everywhere
+                        from backend.services.event_bus import realtime_event_bus
+                    upd = update_instance_state_everywhere(instance_id, live_state, region=region_name)
+                    targets = upd.get("matched_session_ids") or None
+                    realtime_event_bus.publish_instance_state_sync(
+                        instance_id=instance_id,
+                        state=live_state,
+                        previous_state=prev_known,
+                        region=region_name,
+                        source="aws_describe_instances",
+                        target_session_ids=targets,
+                    )
+                except Exception:
+                    pass
 
         existing_agent_pts = [p for p in self.buffers[instance_id] if p.get("is_guest_agent")]
         if not existing_agent_pts:

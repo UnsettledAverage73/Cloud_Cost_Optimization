@@ -177,7 +177,23 @@ async def get_node_details(instance_id: str):
                 region_name=node.get("region") or "us-east-1",
             )
             if live_state and node.get("state") != live_state:
+                prev_state = node.get("state")
                 node["state"] = live_state
+                try:
+                    from microservices.shared_state import update_instance_state_everywhere
+                    from services.event_bus import realtime_event_bus
+                    upd = update_instance_state_everywhere(instance_id, live_state, region=node.get("region"))
+                    targets = upd.get("matched_session_ids") or None
+                    realtime_event_bus.publish_instance_state_sync(
+                        instance_id=instance_id,
+                        state=live_state,
+                        previous_state=prev_state,
+                        region=node.get("region"),
+                        source="aws_describe_instances",
+                        target_session_ids=targets,
+                    )
+                except Exception:
+                    pass
         except Exception:
             pass
     details = _normalize_node(node)

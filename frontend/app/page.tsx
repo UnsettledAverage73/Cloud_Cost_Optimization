@@ -8,6 +8,7 @@ import { ConnectModal } from '@/components/dashboard/modals/ConnectModal'
 import { CommandPaletteModal } from '@/components/dashboard/modals/CommandPaletteModal'
 import { CliInstallModal } from '@/components/dashboard/modals/CliInstallModal'
 import { useDashboardStore } from '@/stores/useDashboardStore'
+import { useRealtimeEventStream } from '@/hooks/useRealtimeEventStream'
 import { useOptimisticToast } from '@/components/ui/optimistic-toast'
 import { apiUrl, formatCurrency } from '@/lib/formatters'
 import { connectionKey } from '@/lib/constants'
@@ -34,6 +35,9 @@ export default function Page() {
   const setSelectedAccountKey = useDashboardStore((s) => s.setSelectedAccountKey)
   const autoRefresh = useDashboardStore((s) => s.autoRefresh)
   const autoRefreshIntervalSec = useDashboardStore((s) => s.autoRefreshIntervalSec)
+  const realtimeConnected = useDashboardStore((s) => s.realtimeConnected)
+  const setRealtimeConnected = useDashboardStore((s) => s.setRealtimeConnected)
+  const applyInstanceStateUpdate = useDashboardStore((s) => s.applyInstanceStateUpdate)
   const storeFetchData = useDashboardStore((s) => s.fetchData)
   const setSyncing = useDashboardStore((s) => s.setSyncing)
   const setDataError = useDashboardStore((s) => s.setDataError)
@@ -114,17 +118,37 @@ export default function Page() {
     fetchData()
   }, [fetchData])
 
-  // 5. Autonomous Auto-Refresh Polling Engine
-  useEffect(() => {
-    if (!connectionState?.connected || !autoRefresh) return
+  // 5A. Persistent TCP WebSocket Real-Time Event Stream (EventBridge/SNS webhooks & instant state pushes)
+  useRealtimeEventStream({
+    enabled: Boolean(connectionState?.connected),
+    onConnectionChange: setRealtimeConnected,
+    onStateChange: (ev) => {
+      applyInstanceStateUpdate(ev.instance_id, ev.state, { region: ev.region })
+      toast({
+        title: `Instance State: ${ev.state.toUpperCase()}`,
+        description: `${ev.instance_id}${ev.previous_state ? ` (${ev.previous_state} → ${ev.state})` : ''} via ${ev.source || 'realtime TCP'}.`,
+        type: ev.state === 'running' ? 'success' : ev.state === 'stopped' ? 'warning' : 'info',
+      })
+    },
+    onReconnect: () => {
+      fetchData(true)
+    },
+  })
 
-    const intervalMs = Math.max(10, autoRefreshIntervalSec || 60) * 1000
+  // 5B. Autonomous Auto-Refresh Fallback Polling (engages when auto-refresh is ON or TCP WS is disconnected)
+  useEffect(() => {
+    if (!connectionState?.connected) return
+    if (!autoRefresh && realtimeConnected) return
+
+    const intervalMs = !realtimeConnected
+      ? 15000
+      : Math.max(10, autoRefreshIntervalSec || 60) * 1000
     const interval = window.setInterval(() => {
-      fetchData(false)
+      fetchData(!realtimeConnected)
     }, intervalMs)
 
     return () => window.clearInterval(interval)
-  }, [connectionState?.connected, autoRefresh, autoRefreshIntervalSec, fetchData])
+  }, [connectionState?.connected, autoRefresh, realtimeConnected, autoRefreshIntervalSec, fetchData])
 
   // 6. Selected Node Telemetry & Specification Fetcher
   useEffect(() => {
