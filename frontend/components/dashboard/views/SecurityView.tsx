@@ -459,7 +459,8 @@ export function SecurityView({
                 onClick={() =>
                   window.open(
                     'https://console.aws.amazon.com/cloudwatch/home?region=us-east-1#logsV2:log-groups',
-                    '_blank'
+                    '_blank',
+                    'noopener,noreferrer'
                   )
                 }
               >

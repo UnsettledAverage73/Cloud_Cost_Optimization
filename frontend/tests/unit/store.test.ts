@@ -287,4 +287,61 @@ describe('Zustand Dashboard Store & Caching Orchestrator', () => {
     // Only the single state check should have been called — zero 401 data fetches
     expect(mockFetch).toHaveBeenCalledTimes(1)
   })
+
+  it('discards out-of-order stale fetchData responses when a newer request resolves first', async () => {
+    useDashboardStore.setState({
+      connectionReady: true,
+      connectionState: { connected: true, status: 'success', message: 'Connected' },
+      nodes: [],
+    })
+
+    let resolveFirstNodes!: (val: any) => void
+    let callCount = 0
+
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/api/v1/connect-cloud/state')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ connected: true, status: 'success' }),
+        })
+      }
+      if (url.includes('/api/nodes')) {
+        callCount += 1
+        if (callCount === 1) {
+          return new Promise((resolve) => {
+            resolveFirstNodes = resolve
+          })
+        }
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve([{ instance_id: 'i-fresh-2', state: 'running' }]),
+        })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) })
+    }) as any
+
+    const apiUrl = (path: string) => `http://localhost:8000${path}`
+    const first = useDashboardStore.getState().fetchData(apiUrl, true)
+    // Yield so the first request passes the /state check and pauses at /api/nodes
+    await Promise.resolve()
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const second = useDashboardStore.getState().fetchData(apiUrl, true)
+    await second
+    expect(useDashboardStore.getState().nodes).toEqual([{ instance_id: 'i-fresh-2', state: 'running' }])
+
+    // Now resolve the older slower first request — it must NOT overwrite newer data
+    resolveFirstNodes({
+      ok: true,
+      status: 200,
+      json: () => Promise.resolve([{ instance_id: 'i-stale-1', state: 'stopped' }]),
+    })
+    await first
+
+    expect(useDashboardStore.getState().nodes).toEqual([{ instance_id: 'i-fresh-2', state: 'running' }])
+    expect(useDashboardStore.getState().syncing).toBe(false)
+  })
 })

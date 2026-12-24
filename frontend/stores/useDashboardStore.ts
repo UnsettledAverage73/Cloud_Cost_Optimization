@@ -218,6 +218,8 @@ const DATA_SOURCE_KEYS = [
   'applied',
 ]
 
+let activeFetchGeneration = 0
+
 export const useDashboardStore = create<DashboardStoreState>((set, get) => {
   const initialConnection = getStoredConnection()
   const initialAccounts = getStoredAccounts()
@@ -342,6 +344,8 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
     connectionReady: Boolean(initialConnection?.connected),
     setConnectionReady: (connectionReady) => set({ connectionReady }),
     disconnectAccount: () => {
+      // Cancel any in-flight fetchData generations so stale responses never repopulate post-disconnect state
+      activeFetchGeneration += 1
       if (typeof window !== 'undefined') {
         try {
           window.localStorage.removeItem(CONNECTION_STORAGE_KEY)
@@ -359,6 +363,10 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
         connectedAccounts: [],
         selectedAccountKey: '',
         connectionReady: false,
+        realtimeConnected: false,
+        lastFetchedAt: null,
+        loading: false,
+        syncing: false,
         summary: null,
         nodes: [],
         telemetry: [],
@@ -606,14 +614,20 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
         })
       }
 
+      // Monotonic request generation prevents older slow responses from overwriting newer state
+      const generation = ++activeFetchGeneration
+      const isStale = () => generation !== activeFetchGeneration
+
       // Check backend session state FIRST so a Render restart never triggers 10x 401 console errors
       try {
         const sid = typeof window !== 'undefined' ? getClientSessionId() : ''
         const stateRes = await fetch(apiUrl('/api/v1/connect-cloud/state'), {
           headers: sid ? { [SESSION_HEADER_NAME]: sid } : undefined,
         })
+        if (isStale()) return
         if (stateRes.ok) {
           const stateBody = await stateRes.json().catch(() => null)
+          if (isStale()) return
           if (stateBody && typeof stateBody === 'object' && !Array.isArray(stateBody) && stateBody.connected === false) {
             clearStaleLocalSession(
               'Your cloud session expired (for example after a server restart). Reconnect your AWS account to resume live monitoring.'
@@ -622,6 +636,7 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
           }
         }
       } catch {
+        if (isStale()) return
         // Ignore pre-check transport failures and fall through to normal error/stale handling
       }
 
@@ -681,6 +696,7 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
         const results = await Promise.allSettled(
           Object.entries(requests).map(async ([key, promise]) => [key, await promise] as const)
         )
+        if (isStale()) return
 
         const resolved = Object.fromEntries(
           results.flatMap((result) => {
@@ -913,7 +929,9 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
           lastFetchedAt: Date.now(),
         }))
       } finally {
-        set({ syncing: false, loading: false })
+        if (!isStale()) {
+          set({ syncing: false, loading: false })
+        }
       }
     },
   }

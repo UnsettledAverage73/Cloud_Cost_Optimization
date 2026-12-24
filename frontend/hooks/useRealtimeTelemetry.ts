@@ -1,5 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { getClientSessionId } from '@/lib/session';
+import { wsUrl as buildWsUrl } from '@/lib/formatters';
 
 export interface TelemetryDatapoint {
   timestamp: string;
@@ -110,18 +111,11 @@ export function useRealtimeTelemetry(
       if (!isSubscribed) return;
 
       try {
-        const protocol = typeof window !== 'undefined' && window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-        let wsHost = typeof window !== 'undefined' ? window.location.host : 'localhost:8000';
-        if (process.env.NEXT_PUBLIC_WS_URL) {
-          wsHost = process.env.NEXT_PUBLIC_WS_URL.replace(/^https?:\/\//, '').replace(/^wss?:\/\//, '');
-        } else if (process.env.NEXT_PUBLIC_API_URL) {
-          wsHost = process.env.NEXT_PUBLIC_API_URL.replace(/^https?:\/\//, '').replace(/^wss?:\/\//, '');
-        }
-
         const sid = getClientSessionId();
-        const sidQuery = sid ? `?session_id=${encodeURIComponent(sid)}` : '';
-        const wsUrl = `${protocol}//${wsHost}/ws/telemetry/${encodeURIComponent(currentId)}${sidQuery}`;
-        const ws = new WebSocket(wsUrl);
+        const wsEndpoint = buildWsUrl(`/ws/telemetry/${encodeURIComponent(currentId)}`, {
+          session_id: sid || undefined,
+        });
+        const ws = new WebSocket(wsEndpoint);
         wsRef.current = ws;
 
         ws.onopen = () => {

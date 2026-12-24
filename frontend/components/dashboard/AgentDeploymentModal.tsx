@@ -11,6 +11,7 @@ import {
 import { Tabs, TabsList, TabsTrigger, TabsContent } from '@/components/ui/tabs';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { getApiBase } from '@/lib/formatters';
 import {
   Zap,
   Shield,
@@ -57,10 +58,10 @@ export function AgentDeploymentModal({
   const [loadingStatus, setLoadingStatus] = useState(false);
   const [testSpikeRunning, setTestSpikeRunning] = useState(false);
 
-  // Resolved public backend URL
-  const backendBase = typeof window !== 'undefined' && window.location.hostname.includes('onrender.com')
-    ? 'https://cloud-cost-optimization.onrender.com'
-    : (apiUrl ? apiUrl('').replace(/\/$/, '') : 'https://cloud-cost-optimization.onrender.com');
+  // Resolved public backend URL (single source of truth via formatters.getApiBase)
+  const resolvedApiBase = (apiUrl ? apiUrl('') : getApiBase()).replace(/\/+$/, '');
+  const backendBase =
+    resolvedApiBase || (typeof window !== 'undefined' ? window.location.origin : '');
 
   const linuxInstallCmd = `curl -fsSL "${backendBase}/api/v2/agent/install-script?os=linux" | sudo bash`;
   const windowsInstallCmd = `irm "${backendBase}/api/v2/agent/install-script?os=windows" | iex`;

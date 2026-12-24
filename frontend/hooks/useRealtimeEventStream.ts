@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { getClientSessionId } from '@/lib/session'
+import { wsUrl } from '@/lib/formatters'
 
 export interface InstanceStateEvent {
   type: 'INSTANCE_STATE_CHANGED'
@@ -62,20 +63,8 @@ export function useRealtimeEventStream({
     }
 
     const resolveWsUrl = () => {
-      const apiBase = (process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/+$/, '')
-      const wsBase = (process.env.NEXT_PUBLIC_WS_URL || '').trim().replace(/\/+$/, '')
-      let base: string
-      if (wsBase) {
-        base = wsBase.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:')
-      } else if (apiBase) {
-        base = apiBase.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:')
-      } else {
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-        base = `${protocol}//${window.location.host}`
-      }
       const sid = getClientSessionId()
-      const query = sid ? `?session_id=${encodeURIComponent(sid)}` : ''
-      return `${base}/ws/events${query}`
+      return wsUrl('/ws/events', { session_id: sid || undefined })
     }
 
     const connect = () => {

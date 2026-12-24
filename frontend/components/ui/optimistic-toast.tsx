@@ -1,7 +1,7 @@
 'use client'
 
-import React, { createContext, useContext, useState, useCallback, ReactNode } from 'react'
-import { CheckCircle2, AlertCircle, Info, Zap, X, ShieldCheck, Sparkles } from 'lucide-react'
+import React, { createContext, useContext, useState, useCallback, useEffect, useRef, ReactNode } from 'react'
+import { CheckCircle2, AlertCircle, Zap, X, ShieldCheck } from 'lucide-react'
 
 export interface OptimisticToastItem {
   id: string
@@ -31,72 +31,95 @@ export function useOptimisticToast() {
 
 export function OptimisticToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<OptimisticToastItem[]>([])
+  const timersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map())
 
-  const dismiss = useCallback((id: string) => {
-    setToasts(prev => prev.filter(t => t.id !== id))
+  useEffect(() => {
+    const timers = timersRef.current
+    return () => {
+      timers.forEach((timer) => clearTimeout(timer))
+      timers.clear()
+    }
   }, [])
 
-  const toast = useCallback(({ title, description, type = 'success', duration = 3800 }: Omit<OptimisticToastItem, 'id'>) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
-    setToasts(prev => [
-      ...prev.slice(-3), // keep maximum 4 active toasts to avoid clutter
-      { id, title, description, type, duration }
-    ])
-
-    if (duration > 0) {
-      setTimeout(() => {
-        dismiss(id)
-      }, duration)
+  const dismiss = useCallback((id: string) => {
+    const existing = timersRef.current.get(id)
+    if (existing) {
+      clearTimeout(existing)
+      timersRef.current.delete(id)
     }
-  }, [dismiss])
+    setToasts((prev) => prev.filter((t) => t.id !== id))
+  }, [])
+
+  const toast = useCallback(
+    ({ title, description, type = 'success', duration = 3800 }: Omit<OptimisticToastItem, 'id'>) => {
+      const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`
+      setToasts((prev) => [
+        ...prev.slice(-3),
+        { id, title, description, type, duration },
+      ])
+
+      if (duration > 0) {
+        const timer = setTimeout(() => {
+          dismiss(id)
+        }, duration)
+        timersRef.current.set(id, timer)
+      }
+    },
+    [dismiss]
+  )
 
   return (
     <OptimisticToastContext.Provider value={{ toast, dismiss }}>
       {children}
-      {/* Floating Toast Container */}
-      <div className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0">
-        {toasts.map(t => {
+      {/* Accessible Floating Toast Region (high contrast in both Light and Dark mode) */}
+      <div
+        aria-live="polite"
+        aria-relevant="additions text"
+        className="fixed bottom-5 right-5 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none px-4 sm:px-0"
+      >
+        {toasts.map((t) => {
           const isSuccess = t.type === 'success'
           const isSecurity = t.type === 'security'
           const isWarning = t.type === 'warning'
           const isError = t.type === 'error'
 
           const borderStyle = isSuccess
-            ? 'border-emerald-500/30 bg-slate-950/90 text-foreground shadow-[0_8px_32px_-4px_rgba(16,185,129,0.25)]'
+            ? 'border-emerald-500/40 bg-card/95 text-card-foreground shadow-lg'
             : isSecurity
-            ? 'border-cyan-500/30 bg-slate-950/90 text-foreground shadow-[0_8px_32px_-4px_rgba(6,182,212,0.25)]'
-            : isWarning
-            ? 'border-amber-500/30 bg-slate-950/90 text-foreground shadow-[0_8px_32px_-4px_rgba(245,158,11,0.25)]'
-            : isError
-            ? 'border-rose-500/30 bg-slate-950/90 text-foreground shadow-[0_8px_32px_-4px_rgba(244,63,94,0.25)]'
-            : 'border-white/15 bg-slate-950/90 text-foreground shadow-xl'
+              ? 'border-cyan-500/40 bg-card/95 text-card-foreground shadow-lg'
+              : isWarning
+                ? 'border-amber-500/40 bg-card/95 text-card-foreground shadow-lg'
+                : isError
+                  ? 'border-rose-500/40 bg-card/95 text-card-foreground shadow-lg'
+                  : 'border-border bg-card/95 text-card-foreground shadow-lg'
 
           const iconColor = isSuccess
-            ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'
+            ? 'text-emerald-600 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/25'
             : isSecurity
-            ? 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20'
-            : isWarning
-            ? 'text-amber-400 bg-amber-500/10 border-amber-500/20'
-            : isError
-            ? 'text-rose-400 bg-rose-500/10 border-rose-500/20'
-            : 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20'
+              ? 'text-cyan-600 dark:text-cyan-400 bg-cyan-500/10 border-cyan-500/25'
+              : isWarning
+                ? 'text-amber-600 dark:text-amber-400 bg-amber-500/10 border-amber-500/25'
+                : isError
+                  ? 'text-rose-600 dark:text-rose-400 bg-rose-500/10 border-rose-500/25'
+                  : 'text-sky-600 dark:text-sky-400 bg-sky-500/10 border-sky-500/25'
 
           return (
             <div
               key={t.id}
-              className={`pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 backdrop-blur-xl animate-optimistic-pop transition-all ${borderStyle}`}
+              role={isError ? 'alert' : 'status'}
+              className={`pointer-events-auto flex items-start gap-3 rounded-xl border p-3.5 backdrop-blur-md transition-all ${borderStyle}`}
             >
               <div className={`flex size-8 shrink-0 items-center justify-center rounded-lg border ${iconColor}`}>
-                {isSuccess && <CheckCircle2 className="size-4" />}
-                {isSecurity && <ShieldCheck className="size-4" />}
-                {isWarning && <AlertCircle className="size-4" />}
-                {isError && <AlertCircle className="size-4" />}
-                {t.type === 'info' && <Zap className="size-4" />}
+                {isSuccess && <CheckCircle2 className="size-4" aria-hidden="true" />}
+                {isSecurity && <ShieldCheck className="size-4" aria-hidden="true" />}
+                {isWarning && <AlertCircle className="size-4" aria-hidden="true" />}
+                {isError && <AlertCircle className="size-4" aria-hidden="true" />}
+                {t.type === 'info' && <Zap className="size-4" aria-hidden="true" />}
               </div>
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-semibold text-foreground tracking-tight">{t.title}</span>
-                  <span className="inline-block size-1.5 rounded-full bg-cyan-400 animate-pulse" />
+                  <span className="text-xs font-semibold text-card-foreground tracking-tight">{t.title}</span>
+                  <span className="inline-block size-1.5 rounded-full bg-current opacity-50" aria-hidden="true" />
                 </div>
                 {t.description && (
                   <p className="mt-0.5 text-[11px] leading-relaxed text-muted-foreground break-words">
@@ -105,11 +128,12 @@ export function OptimisticToastProvider({ children }: { children: ReactNode }) {
                 )}
               </div>
               <button
+                type="button"
                 onClick={() => dismiss(t.id)}
-                className="size-6 -mr-1 -mt-1 flex items-center justify-center rounded-md text-muted-foreground/60 hover:text-foreground hover:bg-white/5 transition-colors"
+                className="size-6 -mr-1 -mt-1 flex items-center justify-center rounded-md text-muted-foreground hover:text-foreground hover:bg-muted transition-colors"
                 aria-label="Dismiss notification"
               >
-                <X className="size-3.5" />
+                <X className="size-3.5" aria-hidden="true" />
               </button>
             </div>
           )

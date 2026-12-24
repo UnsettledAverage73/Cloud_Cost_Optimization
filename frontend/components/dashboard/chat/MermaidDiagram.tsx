@@ -1,8 +1,9 @@
 'use client'
 
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Check, Copy, Eye, Code2, AlertTriangle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import { sanitizeSvg } from '@/lib/sanitize'
 
 interface MermaidDiagramProps {
   chart: string
@@ -16,7 +17,16 @@ export function MermaidDiagram({ chart, id }: MermaidDiagramProps) {
   const [showRaw, setShowRaw] = useState(false)
   const [copied, setCopied] = useState(false)
 
-  const diagramId = useRef(id || `mermaid-${Math.random().toString(36).substring(2, 9)}`).current
+  const reactId = useId()
+  const safeReactId = useMemo(() => `mermaid-${reactId.replace(/[^a-zA-Z0-9_-]/g, '')}`, [reactId])
+  const diagramId = id || safeReactId
+  const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     let isMounted = true
@@ -46,7 +56,7 @@ export function MermaidDiagram({ chart, id }: MermaidDiagramProps) {
             fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
             fontSize: '12px',
           },
-          securityLevel: 'loose',
+          securityLevel: 'strict',
         })
 
         // Clean chart input
@@ -54,7 +64,7 @@ export function MermaidDiagram({ chart, id }: MermaidDiagramProps) {
         const { svg: renderedSvg } = await mermaid.render(diagramId, cleanChart)
 
         if (isMounted) {
-          setSvg(renderedSvg)
+          setSvg(sanitizeSvg(renderedSvg))
         }
       } catch (err: any) {
         if (isMounted) {
@@ -70,10 +80,15 @@ export function MermaidDiagram({ chart, id }: MermaidDiagramProps) {
     }
   }, [chart, diagramId])
 
-  const copyChart = () => {
-    navigator.clipboard.writeText(chart)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 2000)
+  const copyChart = async () => {
+    try {
+      await navigator.clipboard.writeText(chart)
+      setCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = setTimeout(() => setCopied(false), 2000)
+    } catch {
+      setCopied(false)
+    }
   }
 
   return (

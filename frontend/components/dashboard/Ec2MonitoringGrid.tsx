@@ -12,6 +12,7 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { useRealtimeTelemetry } from '@/hooks/useRealtimeTelemetry';
+import { formatBytes } from '@/lib/formatters';
 import { AgentDeploymentModal } from './AgentDeploymentModal';
 
 interface Ec2MonitoringGridProps {
@@ -22,15 +23,6 @@ interface Ec2MonitoringGridProps {
   apiUrl?: (path: string) => string;
   inDrawer?: boolean;
   onStateChange?: (state: string) => void;
-}
-
-function formatBytes(bytes: number | null | undefined) {
-  if (bytes === null || bytes === undefined || Number.isNaN(bytes)) return 'N/A';
-  if (bytes <= 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(k)));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }
 
 export function Ec2MonitoringGrid({
@@ -144,10 +136,11 @@ export function Ec2MonitoringGrid({
         {/* Timeframe selector & Real Agent status */}
         <div className="flex flex-wrap items-center gap-2">
           <button
+            type="button"
             onClick={() => setAgentModalOpen(true)}
             className="flex items-center gap-1.5 rounded-lg border border-sky-500/30 bg-sky-500/10 hover:bg-sky-500/20 px-2.5 py-1 text-[10px] font-semibold text-sky-700 dark:text-cyan-200 transition-all shadow-xs"
           >
-            <Zap className="size-3 text-sky-600 dark:text-cyan-400" />
+            <Zap className="size-3 text-sky-600 dark:text-cyan-400" aria-hidden="true" />
             <span>Install Agent</span>
           </button>
 
@@ -164,18 +157,22 @@ export function Ec2MonitoringGrid({
           </Badge>
 
           <button
+            type="button"
             onClick={refresh}
             className="flex items-center gap-1 rounded-lg border border-border bg-muted/40 hover:bg-muted px-2 py-1 text-[10px] font-medium text-foreground transition-colors"
             title="Refresh live CloudWatch & EC2 state"
+            aria-label="Sync live CloudWatch and EC2 state"
           >
-            <RefreshCw className="size-3" />
+            <RefreshCw className="size-3" aria-hidden="true" />
             <span>Sync</span>
           </button>
 
-          <div className="flex items-center rounded-lg border border-border bg-muted/50 p-0.5 shadow-xs">
+          <div className="flex items-center rounded-lg border border-border bg-muted/50 p-0.5 shadow-xs" role="group" aria-label="Telemetry timeframe">
             {timeframes.map((tf) => (
               <button
                 key={tf}
+                type="button"
+                aria-pressed={timeframe === tf}
                 onClick={() => setTimeframe(tf)}
                 className={`rounded px-1.5 py-0.5 text-[10px] font-medium transition-colors ${
                   timeframe === tf
