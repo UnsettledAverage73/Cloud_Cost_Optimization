@@ -8,7 +8,12 @@ export const metadata: Metadata = {
   description: 'Infrastructure, cost optimization, and telemetry intelligence for every cloud.',
   generator: 'CloudPulse',
   icons: {
-    icon: '/icon.svg',
+    icon: [
+      { url: '/favicon.ico', sizes: '32x32' },
+      { url: '/icon.svg', type: 'image/svg+xml' },
+    ],
+    shortcut: '/favicon.ico',
+    apple: '/apple-icon.png',
   },
 }
 

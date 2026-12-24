@@ -1,6 +1,6 @@
 'use client'
 
-import React, { memo, useMemo, useDeferredValue } from 'react'
+import React, { memo, useMemo, useDeferredValue, useEffect, useState } from 'react'
 import dynamic from 'next/dynamic'
 import { Cloud, AlertTriangle, Loader2 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -102,6 +102,10 @@ export const DashboardViewRouter = memo(function DashboardViewRouter({
 
   const connectionAccessMode = connectionState?.access_mode || 'live'
   const connectionWarning = connectionState?.warning || ''
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => {
+    setMounted(true)
+  }, [])
 
   // Filter instances with useDeferredValue for 60fps responsiveness
   const deferredSearch = useDeferredValue(search)
@@ -115,8 +119,8 @@ export const DashboardViewRouter = memo(function DashboardViewRouter({
     )
   }, [nodes, deferredSearch, status])
 
-  // Full Initial Account Sync Skeleton
-  if (loading) {
+  // Full Initial Account Sync Skeleton (also rendered on first client hydration pass to match SSR HTML)
+  if (!mounted || loading) {
     return (
       <Card className="border-border bg-card">
         <CardContent className="flex min-h-96 flex-col items-center justify-center gap-4 p-8 text-center">
