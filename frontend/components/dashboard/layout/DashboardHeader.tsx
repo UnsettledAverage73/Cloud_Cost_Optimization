@@ -1,6 +1,6 @@
 'use client'
 
-import React, { memo } from 'react'
+import React, { memo, useEffect, useState } from 'react'
 import {
   Menu,
   PanelLeft,
@@ -55,7 +55,13 @@ export const DashboardHeader = memo(function DashboardHeader({
   const { toast } = useOptimisticToast()
 
   const currentNavItem = NAVIGATION_ITEMS.find((i) => i.id === view)
-  const isConnected = connectionState?.connected
+  const [mounted, setMounted] = useState(false)
+  useEffect(() => {
+    setMounted(true)
+  }, [])
+  const isConnected = mounted && Boolean(connectionState?.connected)
+  const effectiveAutoRefresh = mounted && autoRefresh
+  const effectiveLight = mounted ? light : true
 
   return (
     <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-border bg-card/95 px-3 sm:px-4 md:px-6 backdrop-blur-md transition-colors">
@@ -231,7 +237,7 @@ export const DashboardHeader = memo(function DashboardHeader({
 
         {/* Auto-Refresh Toggle */}
         <Button
-          variant={autoRefresh ? 'secondary' : 'ghost'}
+          variant={effectiveAutoRefresh ? 'secondary' : 'ghost'}
           size="sm"
           onClick={() => {
             toggleAutoRefresh()
@@ -243,19 +249,19 @@ export const DashboardHeader = memo(function DashboardHeader({
               type: !autoRefresh ? 'success' : 'info',
             })
           }}
-          aria-label={autoRefresh ? 'Auto-refresh is active. Click to pause.' : 'Auto-refresh is paused. Click to enable.'}
+          aria-label={effectiveAutoRefresh ? 'Auto-refresh is active. Click to pause.' : 'Auto-refresh is paused. Click to enable.'}
           className={`h-8 px-2 text-xs font-medium border transition-all ${
-            autoRefresh
+            effectiveAutoRefresh
               ? 'bg-primary text-primary-foreground border-primary'
               : 'border-border text-muted-foreground hover:bg-muted hover:text-foreground'
           }`}
         >
           <span
-            className={`mr-1.5 size-1.5 rounded-full ${autoRefresh ? 'bg-background' : 'bg-muted-foreground'}`}
+            className={`mr-1.5 size-1.5 rounded-full ${effectiveAutoRefresh ? 'bg-background' : 'bg-muted-foreground'}`}
             aria-hidden="true"
           />
-          <span className="hidden lg:inline">{autoRefresh ? 'Auto-sync ON' : 'Auto-sync OFF'}</span>
-          <span className="lg:hidden">{autoRefresh ? 'Auto' : 'Manual'}</span>
+          <span className="hidden lg:inline">{effectiveAutoRefresh ? 'Auto-sync ON' : 'Auto-sync OFF'}</span>
+          <span className="lg:hidden">{effectiveAutoRefresh ? 'Auto' : 'Manual'}</span>
         </Button>
 
         {/* Manual Refresh */}
@@ -288,10 +294,10 @@ export const DashboardHeader = memo(function DashboardHeader({
               type: 'info',
             })
           }}
-          aria-label={light ? 'Switch to dark theme' : 'Switch to light theme'}
+          aria-label={effectiveLight ? 'Switch to dark theme' : 'Switch to light theme'}
           className="size-8 sm:size-9"
         >
-          {light ? <Moon className="size-4" /> : <Sun className="size-4" />}
+          {effectiveLight ? <Moon className="size-4" /> : <Sun className="size-4" />}
         </Button>
 
         {/* CLI Modal Trigger */}

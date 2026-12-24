@@ -34,6 +34,7 @@ export function KubernetesView({ currency = 'USD', apiUrl }: { currency: 'USD' |
   const [efficiency, setEfficiency] = useState<any>(null);
   const [allocations, setAllocations] = useState<any[]>([]);
   const [recommendations, setRecommendations] = useState<any[]>([]);
+  const [autoscalingAudit, setAutoscalingAudit] = useState<any[]>([]);
   const [selectedNamespace, setSelectedNamespace] = useState('all');
   const [activeYamlDiff, setActiveYamlDiff] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -44,11 +45,12 @@ export function KubernetesView({ currency = 'USD', apiUrl }: { currency: 'USD' |
   const fetchK8s = useCallback(async () => {
     setLoading(true);
     try {
-      const [effRes, allocRes, recRes, statusRes] = await Promise.all([
+      const [effRes, allocRes, recRes, statusRes, autoRes] = await Promise.all([
         fetch(apiUrl(`/api/v2/kubernetes/efficiency?currency=${currency}&rate=84.0`)),
         fetch(apiUrl(`/api/v2/kubernetes/allocations?currency=${currency}&rate=84.0`)),
         fetch(apiUrl(`/api/v2/kubernetes/recommendations?currency=${currency}&rate=84.0`)),
         fetch(apiUrl('/api/v2/kubernetes/status')),
+        fetch(apiUrl('/api/v2/kubernetes/autoscaling/audit')),
       ]);
       if (effRes.ok) setEfficiency(await effRes.json());
       if (allocRes.ok) {
@@ -63,6 +65,10 @@ export function KubernetesView({ currency = 'USD', apiUrl }: { currency: 'USD' |
         const s = await statusRes.json();
         setStatus(s);
         if (s.opencost_url) setCustomOpencostUrl(s.opencost_url);
+      }
+      if (autoRes.ok) {
+        const au = await autoRes.json();
+        setAutoscalingAudit(Array.isArray(au?.findings) ? au.findings : []);
       }
     } catch (err) {
       console.error('Failed to load Kubernetes data:', err);
@@ -461,6 +467,59 @@ export function KubernetesView({ currency = 'USD', apiUrl }: { currency: 'USD' |
         )}
       </CardContent>
       </Card>
+
+      {/* Autoscaling, Karpenter & KEDA Floor Audit */}
+      {autoscalingAudit.length > 0 && (
+        <Card className="mt-4 border-white/8 bg-card/70 backdrop-blur">
+          <CardHeader className="pb-3">
+            <CardTitle className="flex flex-wrap items-center justify-between gap-2 text-base font-semibold">
+              <span className="flex items-center gap-2">
+                <Layers className="size-4 text-cyan-400" />
+                Autoscaling & Trough-Aware Floor Audit ({autoscalingAudit.length})
+              </span>
+              {Number(efficiency?.monthly_gpu_cost ?? 0) > 0 && (
+                <Badge variant="outline" className="border-amber-400/40 bg-amber-400/10 text-amber-300 font-mono text-xs">
+                  GPU Spend: {formatCurrency(efficiency.monthly_gpu_cost, currency)}/mo
+                </Badge>
+              )}
+            </CardTitle>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {autoscalingAudit.map((finding: any) => (
+              <div
+                key={finding.id}
+                className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 rounded-lg border border-white/8 bg-white/[0.02] p-3 text-xs"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="outline" className="border-cyan-400/30 text-cyan-300 text-[10px]">
+                      {finding.type || finding.category}
+                    </Badge>
+                    <span className="font-semibold text-foreground">{finding.title}</span>
+                  </div>
+                  <p className="text-muted-foreground">{finding.description}</p>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <span className="font-mono font-semibold text-emerald-400">
+                    -{formatCurrency(Number(finding.monthly_savings ?? 0), currency)}/mo
+                  </span>
+                  {(finding.keda_yaml || finding.karpenter_yaml) && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      className="h-7 text-xs border-white/10"
+                      onClick={() => setActiveYamlDiff(finding.keda_yaml || finding.karpenter_yaml)}
+                    >
+                      <FileCode className="mr-1 size-3" />
+                      View YAML
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       <Dialog open={!!activeYamlDiff} onOpenChange={() => setActiveYamlDiff(null)}>
         <DialogContent className="sm:max-w-3xl lg:max-w-4xl w-[95vw] max-h-[88vh] flex flex-col p-0 gap-0 border-white/10 bg-slate-950 text-foreground shadow-2xl overflow-hidden">

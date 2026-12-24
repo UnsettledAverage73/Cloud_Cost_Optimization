@@ -12,15 +12,16 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
-    from database.connection import SyncSessionLocal, ping_database
+    from database.connection import SyncSessionLocal, ping_database, is_operational_db_available
     from database.models import ResourceTelemetry
 except Exception:
     try:
-        from backend.database.connection import SyncSessionLocal, ping_database
+        from backend.database.connection import SyncSessionLocal, ping_database, is_operational_db_available
         from backend.database.models import ResourceTelemetry
     except Exception:
         SyncSessionLocal = None
-        ping_database = lambda: False
+        ping_database = lambda: {"status": "disconnected"}
+        is_operational_db_available = lambda: False
         ResourceTelemetry = None
 
 try:
@@ -78,8 +79,8 @@ class IdleWorkloadDetector:
         now = datetime.now(timezone.utc)
         start_time = now - timedelta(minutes=window_minutes)
 
-        # 1. Attempt TimescaleDB hypertable query first if connected
-        if ping_database() and SyncSessionLocal:
+        # 1. Attempt TimescaleDB / operational DB telemetry query first if connected
+        if is_operational_db_available() and SyncSessionLocal and ResourceTelemetry:
             try:
                 with SyncSessionLocal() as db_session:
                     records = (

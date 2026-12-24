@@ -374,9 +374,21 @@ export function OptimizationView({
               >
                 <CardHeader>
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <Badge variant="outline" className="w-fit border-border text-xs font-mono font-medium">
-                      {item.type}
-                    </Badge>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant="outline" className="w-fit border-border text-xs font-mono font-medium">
+                        {item.type}
+                      </Badge>
+                      {item.sizing_basis && (
+                        <Badge variant="outline" className="border-sky-500/30 bg-sky-500/10 text-sky-700 dark:text-sky-300 text-[10px] font-mono">
+                          {item.sizing_basis === 'p95_p99_percentiles' ? 'p95/p99 Sized' : item.sizing_basis}
+                        </Badge>
+                      )}
+                      {item.telemetry_completeness === 'insufficient_data' && (
+                        <Badge variant="outline" className="border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 text-[10px]">
+                          Insufficient Data
+                        </Badge>
+                      )}
+                    </div>
                     {item.is_alternative ? (
                       <Badge variant="outline" className="border-amber-500/30 text-amber-700 dark:text-amber-300 bg-amber-500/10 text-[10px] font-semibold">
                         Alternative Strategy
@@ -392,6 +404,19 @@ export function OptimizationView({
                 <CardContent className="flex flex-col justify-between flex-1">
                   <div>
                     <p className="min-h-10 text-sm text-muted-foreground leading-relaxed">{item.desc}</p>
+                    {(item.p95_cpu !== undefined || item.p99_cpu !== undefined || item.confidence !== undefined) && (
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-muted-foreground">
+                        {item.p95_cpu !== undefined && (
+                          <span className="rounded border border-border bg-muted/50 px-1.5 py-0.5">p95 CPU: {Number(item.p95_cpu).toFixed(1)}%</span>
+                        )}
+                        {item.p99_cpu !== undefined && (
+                          <span className="rounded border border-border bg-muted/50 px-1.5 py-0.5">p99 CPU: {Number(item.p99_cpu).toFixed(1)}%</span>
+                        )}
+                        {item.confidence !== undefined && (
+                          <span className="rounded border border-border bg-muted/50 px-1.5 py-0.5">Confidence: {Math.round(Number(item.confidence) * 100)}%</span>
+                        )}
+                      </div>
+                    )}
                     {item.conflict_note && (
                       <div className="mt-2.5 flex items-start gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 p-2 text-[11px] text-amber-800 dark:text-amber-200/90 leading-tight">
                         <AlertTriangle className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400 mt-0.5" />

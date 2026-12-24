@@ -20,8 +20,16 @@ for p in [str(_backend_dir), str(_repo_dir)]:
 
 try:
     from services.opencost_engine import opencost_engine
+    from services.gpu_governance import gpu_governance_service
+    from engines.autoscaling_optimizer import AutoscalingOptimizer
+    from collectors.autoscaling_collector import AutoscalingCollector
+    from microservices.shared_state import _db
 except ImportError:
     from backend.services.opencost_engine import opencost_engine
+    from backend.services.gpu_governance import gpu_governance_service
+    from backend.engines.autoscaling_optimizer import AutoscalingOptimizer
+    from backend.collectors.autoscaling_collector import AutoscalingCollector
+    from backend.microservices.shared_state import _db
 
 router = APIRouter(tags=["Kubernetes & OpenCost Microservice"])
 
@@ -95,6 +103,29 @@ async def update_kubernetes_config(payload: dict):
 @router.post("/api/v2/kubernetes/clear-demo")
 async def clear_kubernetes_demo():
     return opencost_engine.clear_mock_data()
+
+
+@router.get("/api/v2/kubernetes/autoscaling/audit")
+async def get_kubernetes_autoscaling_audit():
+    """Audits HPA/KEDA replica floors, Karpenter consolidation, and non-prod idle Deployments."""
+    inv = dict(_db())
+    if not inv.get("k8s_hpas"):
+        inv["k8s_hpas"] = AutoscalingCollector.collect_k8s_hpas()
+    findings = AutoscalingOptimizer.analyze(inv, k8s_workloads=opencost_engine.workloads)
+    total_savings = round(sum(float(f.get("monthly_savings", 0.0)) for f in findings), 2)
+    return {
+        "status": "success",
+        "count": len(findings),
+        "total_monthly_savings": total_savings,
+        "findings": findings,
+    }
+
+
+@router.get("/api/v2/kubernetes/gpu/audit")
+async def get_kubernetes_gpu_audit():
+    """Audits Kubernetes GPU/accelerator requests against approved GPU exceptions."""
+    audit = gpu_governance_service.audit_fleet_gpus({}, k8s_workloads=opencost_engine.workloads)
+    return {"status": "success", **audit}
 
 
 # Standalone Microservice FastAPI App definition

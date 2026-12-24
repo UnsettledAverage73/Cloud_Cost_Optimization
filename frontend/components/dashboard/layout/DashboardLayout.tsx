@@ -1,6 +1,6 @@
 'use client'
 
-import React, { memo } from 'react'
+import React, { memo, useEffect, useState } from 'react'
 import { DashboardSidebar } from './DashboardSidebar'
 import { MobileNavSheet } from './MobileNavSheet'
 import { DashboardHeader } from './DashboardHeader'
@@ -23,9 +23,16 @@ export const DashboardLayout = memo(function DashboardLayout({
 }: DashboardLayoutProps) {
   const collapsed = useDashboardStore((s) => s.collapsed)
   const light = useDashboardStore((s) => s.light)
+  const [mounted, setMounted] = useState(false)
+
+  useEffect(() => {
+    setMounted(true)
+  }, [])
+
+  const effectiveLight = mounted ? light : true
 
   return (
-    <div className={light ? 'light' : 'dark'}>
+    <div className={effectiveLight ? 'light' : 'dark'}>
       <div className="min-h-screen bg-background text-foreground">
         {/* Desktop Pinned Sidebar */}
         <DashboardSidebar />

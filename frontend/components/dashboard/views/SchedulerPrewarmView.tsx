@@ -44,9 +44,18 @@ export function SchedulerPrewarmView({ currency = 'USD', apiUrl, nodes = [] }: a
 
   const [schedules, setSchedules] = useState<any[]>([]);
   const [jobs, setJobs] = useState<any[]>([]);
+  const [envPolicies, setEnvPolicies] = useState<any[]>([]);
+  const [waves, setWaves] = useState<any[]>([]);
+  const [rdsAlerts, setRdsAlerts] = useState<any[]>([]);
+  const [turnOnStrategies, setTurnOnStrategies] = useState<any[]>([]);
+  const [wakeups, setWakeups] = useState<any[]>([]);
+  const [selectedStrategyArtifact, setSelectedStrategyArtifact] = useState<any>(null);
+  const [wakeEnv, setWakeEnv] = useState('dev');
+  const [wakeTtlMinutes, setWakeTtlMinutes] = useState(120);
+  const [waking, setWaking] = useState(false);
   const [loading, setLoading] = useState(true);
   const [evaluating, setEvaluating] = useState(false);
-  const [activeTab, setActiveTab] = useState<'schedules' | 'jobs'>('schedules');
+  const [activeTab, setActiveTab] = useState<'turnon' | 'schedules' | 'jobs' | 'policies'>('turnon');
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [triggerModalOpen, setTriggerModalOpen] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error' | 'warning'; message: string } | null>(null);
@@ -84,9 +93,14 @@ export function SchedulerPrewarmView({ currency = 'USD', apiUrl, nodes = [] }: a
   const fetchSchedulerData = useCallback(async (isInitial = false) => {
     if (isInitial) setLoading(true);
     try {
-      const [sRes, jRes] = await Promise.all([
+      const [sRes, jRes, pRes, wRes, rRes, tRes, wkRes] = await Promise.all([
         fetch(apiUrl('/api/v2/schedules')),
         fetch(apiUrl('/api/v2/schedules/jobs?limit=50')),
+        fetch(apiUrl('/api/v2/schedules/policies')),
+        fetch(apiUrl('/api/v2/schedules/waves?limit=20')),
+        fetch(apiUrl('/api/v2/schedules/rds-7day-alerts')),
+        fetch(apiUrl('/api/v2/schedules/turn-on/strategies')),
+        fetch(apiUrl('/api/v2/schedules/turn-on/wakeups')),
       ]);
       if (sRes.ok) {
         const sd = await sRes.json();
@@ -95,6 +109,26 @@ export function SchedulerPrewarmView({ currency = 'USD', apiUrl, nodes = [] }: a
       if (jRes.ok) {
         const jd = await jRes.json();
         setJobs(Array.isArray(jd?.jobs) ? jd.jobs : []);
+      }
+      if (pRes.ok) {
+        const pd = await pRes.json();
+        setEnvPolicies(Array.isArray(pd?.policies) ? pd.policies : []);
+      }
+      if (wRes.ok) {
+        const wd = await wRes.json();
+        setWaves(Array.isArray(wd?.waves) ? wd.waves : []);
+      }
+      if (rRes.ok) {
+        const rd = await rRes.json();
+        setRdsAlerts(Array.isArray(rd?.alerts) ? rd.alerts : []);
+      }
+      if (tRes.ok) {
+        const td = await tRes.json();
+        setTurnOnStrategies(Array.isArray(td?.strategies) ? td.strategies : []);
+      }
+      if (wkRes.ok) {
+        const wkd = await wkRes.json();
+        setWakeups(Array.isArray(wkd?.wakeups) ? wkd.wakeups : []);
       }
     } catch (err) {
       console.error('Failed to load scheduler data:', err);
@@ -566,7 +600,15 @@ export function SchedulerPrewarmView({ currency = 'USD', apiUrl, nodes = [] }: a
 
       {/* Tab Navigation */}
       <div className="flex items-center justify-between border-b border-border pb-3">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant={activeTab === 'turnon' ? 'default' : 'ghost'}
+            size="sm"
+            onClick={() => setActiveTab('turnon')}
+            className={activeTab === 'turnon' ? 'bg-primary text-primary-foreground font-medium' : 'text-muted-foreground hover:text-foreground'}
+          >
+            Priority Auto Turn-On ({turnOnStrategies.length || 4})
+          </Button>
           <Button
             variant={activeTab === 'schedules' ? 'default' : 'ghost'}
             size="sm"
@@ -583,11 +625,169 @@ export function SchedulerPrewarmView({ currency = 'USD', apiUrl, nodes = [] }: a
           >
             Execution & Guardian Audit ({jobs.length})
           </Button>
+          <Button
+            variant={activeTab === 'policies' ? 'default' : 'ghost'}
+            size="sm"
+            onClick={() => setActiveTab('policies')}
+            className={activeTab === 'policies' ? 'bg-primary text-primary-foreground font-medium' : 'text-muted-foreground hover:text-foreground'}
+          >
+            Environment Policies ({envPolicies.length})
+          </Button>
         </div>
         <span className="text-xs text-muted-foreground hidden sm:inline">
           Timezone: <span className="font-mono text-slate-300">Asia/Kolkata (IST)</span>
         </span>
       </div>
+
+      {/* TAB 0: PRIORITY AUTO TURN-ON AUTOMATION */}
+      {activeTab === 'turnon' && (
+        <div className="space-y-4">
+          <Card className="border-white/8 bg-card/70 backdrop-blur">
+            <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <CardTitle className="text-base font-semibold">Priority Auto Turn-On Automation</CardTitle>
+                <p className="text-xs text-muted-foreground mt-0.5">
+                  Prioritises automated DB-before-app startup alongside scheduled shutdowns for zero manual friction.
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  value={wakeEnv}
+                  onChange={(e) => setWakeEnv(e.target.value)}
+                  placeholder="env (dev/staging)"
+                  className="w-32 h-8 text-xs font-mono"
+                />
+                <Input
+                  type="number"
+                  min={15}
+                  max={1440}
+                  value={wakeTtlMinutes}
+                  onChange={(e) => setWakeTtlMinutes(Number(e.target.value) || 120)}
+                  className="w-24 h-8 text-xs font-mono"
+                  title="Auto-shutdown TTL (minutes)"
+                />
+                <Button
+                  size="sm"
+                  disabled={waking}
+                  onClick={async () => {
+                    setWaking(true);
+                    try {
+                      const res = await fetch(apiUrl('/api/v2/schedules/turn-on/wake'), {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ environment: wakeEnv, ttl_minutes: wakeTtlMinutes, dry_run: true }),
+                      });
+                      const data = await res.json();
+                      if (res.ok) {
+                        setFeedback({ type: 'success', message: `Wake-up queued for '${wakeEnv}' (auto-shutdown in ${wakeTtlMinutes}m, dry-run).` });
+                        fetchSchedulerData();
+                      } else {
+                        setFeedback({ type: 'warning', message: data.detail || 'No eligible non-prod resources matched.' });
+                      }
+                    } finally {
+                      setWaking(false);
+                    }
+                  }}
+                >
+                  <Zap className="size-3.5 mr-1.5" />
+                  {waking ? 'Waking...' : 'Wake On-Demand (+TTL)'}
+                </Button>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {turnOnStrategies.map((st: any) => (
+                  <div key={st.id} className="rounded-lg border border-border bg-muted/30 p-3.5 flex flex-col justify-between gap-2 text-xs">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-foreground">{st.name}</span>
+                        <Badge variant="outline" className="text-[10px] font-mono">
+                          {st.decoupled_from_backend ? 'Decoupled' : 'API / Slack'}
+                        </Badge>
+                      </div>
+                      <p className="text-muted-foreground">{st.tagline}</p>
+                      <div className="text-[11px] font-mono text-muted-foreground pt-1">
+                        Idle Cost: <span className="text-foreground">{st.idle_cost}</span> · {st.max_savings_profile}
+                      </div>
+                    </div>
+                    <div className="flex justify-end pt-2 border-t border-border/60">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-xs"
+                        onClick={async () => {
+                          const res = await fetch(apiUrl('/api/v2/schedules/turn-on/generate'), {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({
+                              strategy_id: st.id,
+                              config: { tag_value: wakeEnv || 'dev', timezone: formTimezone, ttl_minutes: wakeTtlMinutes },
+                            }),
+                          });
+                          if (res.ok) setSelectedStrategyArtifact(await res.json());
+                        }}
+                      >
+                        Generate Template
+                      </Button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {selectedStrategyArtifact && (
+                <div className="rounded-lg border border-border bg-slate-950 p-3.5 space-y-2 text-xs">
+                  <div className="flex items-center justify-between text-slate-200">
+                    <span className="font-semibold">
+                      Generated Blueprint: {selectedStrategyArtifact.strategy?.name}
+                    </span>
+                    <Button size="sm" variant="ghost" className="h-6 text-[11px] text-slate-300" onClick={() => setSelectedStrategyArtifact(null)}>
+                      Close
+                    </Button>
+                  </div>
+                  {Object.entries(selectedStrategyArtifact.artifacts || {}).map(([name, content]: any) => (
+                    <div key={name} className="space-y-1">
+                      <div className="text-[10px] font-mono text-cyan-300 uppercase">{name}</div>
+                      <pre className="max-h-56 overflow-auto rounded border border-white/10 bg-black/60 p-2.5 font-mono text-[11px] text-emerald-300">
+                        {String(content)}
+                      </pre>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {wakeups.length > 0 && (
+                <div className="pt-3 border-t border-border space-y-2">
+                  <div className="text-xs font-semibold text-foreground">On-Demand Wake-Up Leases & Auto-Shutdown Timers</div>
+                  {wakeups.slice(0, 6).map((wk: any) => (
+                    <div key={wk.id} className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-muted/20 p-2 text-[11px] font-mono">
+                      <span>
+                        {wk.environment || (wk.resource_ids || []).join(', ')} · {wk.requested_by} ·{' '}
+                        {wk.status === 'ACTIVE' ? `auto-stops in ${Math.floor((wk.remaining_seconds || 0) / 60)}m` : wk.status}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <Badge variant="outline" className="text-[10px]">{wk.status}</Badge>
+                        {wk.status === 'ACTIVE' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="h-6 text-[10px]"
+                            onClick={async () => {
+                              await fetch(apiUrl(`/api/v2/schedules/turn-on/wakeups/${wk.id}/sleep`), { method: 'POST' });
+                              fetchSchedulerData();
+                            }}
+                          >
+                            Sleep Now
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
+      )}
 
       {/* TAB 1: OPERATIONAL SCHEDULES */}
       {activeTab === 'schedules' && (
@@ -794,6 +994,110 @@ export function SchedulerPrewarmView({ currency = 'USD', apiUrl, nodes = [] }: a
             )}
           </CardContent>
         </Card>
+      )}
+
+      {/* TAB 3: ENVIRONMENT-WIDE POLICIES & WAVES */}
+      {activeTab === 'policies' && (
+        <div className="space-y-4">
+          {rdsAlerts.length > 0 && (
+            <div className="rounded-xl border border-amber-500/40 bg-amber-500/10 p-3.5 text-xs text-foreground">
+              <div className="font-semibold mb-1">RDS 7-Day Auto-Restart Guard ({rdsAlerts.length} DBs)</div>
+              {rdsAlerts.map((al: any) => (
+                <div key={al.db_instance_identifier} className="font-mono text-[11px] text-muted-foreground">
+                  {al.db_instance_identifier} — stopped {al.stopped_elapsed_days}d ago ({al.reason})
+                </div>
+              ))}
+            </div>
+          )}
+
+          <Card className="border-white/8 bg-card/70 backdrop-blur">
+            <CardHeader className="pb-3 flex flex-row items-center justify-between gap-2">
+              <CardTitle className="text-base font-medium">Tag-Based Environment Policies (VMs, RDS, ASG, ECS, K8s)</CardTitle>
+              <Button
+                size="sm"
+                onClick={async () => {
+                  const res = await fetch(apiUrl('/api/v2/schedules/policies'), {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      name: 'Non-Prod Working Hours',
+                      target_selector: { env_in: ['dev', 'qa', 'staging'], exclude_tags: { Schedule: '24x7' } },
+                      resource_types: ['ec2', 'rds_instance', 'rds_cluster', 'asg', 'ecs_service', 'eks_nodegroup', 'k8s_namespace'],
+                      timezone: formTimezone,
+                      start_time: '08:00',
+                      stop_time: '20:00',
+                      dry_run_only: true,
+                    }),
+                  });
+                  if (res.ok) {
+                    setFeedback({ type: 'success', message: 'Non-prod environment policy created (dry-run safe).' });
+                    fetchSchedulerData();
+                  }
+                }}
+              >
+                <Plus className="size-3.5 mr-1.5" />
+                Add Non-Prod Policy
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {envPolicies.length === 0 ? (
+                <p className="text-xs text-muted-foreground py-4">
+                  No environment policies defined yet. Create a tag-based policy to stop non-production VMs, databases, and clusters outside working hours.
+                </p>
+              ) : (
+                envPolicies.map((pol: any) => (
+                  <div key={pol.id} className="rounded-lg border border-border bg-muted/30 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-foreground">{pol.name}</span>
+                        <Badge variant="outline" className="font-mono text-[10px]">
+                          {pol.start_time}–{pol.stop_time} ({pol.timezone})
+                        </Badge>
+                        {pol.savings_estimate?.estimated_compute_savings_pct !== undefined && (
+                          <Badge variant="outline" className="border-emerald-500/30 text-emerald-600 dark:text-emerald-400 font-mono text-[10px]">
+                            ~{pol.savings_estimate.estimated_compute_savings_pct}% Off-Hours Savings
+                          </Badge>
+                        )}
+                      </div>
+                      <div className="text-muted-foreground font-mono text-[11px]">
+                        Targets: {(pol.resource_types || []).join(', ')}
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={async () => {
+                        const res = await fetch(apiUrl(`/api/v2/schedules/policies/${pol.id}/execute-wave`), {
+                          method: 'POST',
+                          headers: { 'Content-Type': 'application/json' },
+                          body: JSON.stringify({ direction: 'STOP', dry_run: true }),
+                        });
+                        if (res.ok) {
+                          toast({ title: 'Dry-Run Wave Executed', description: `Evaluated dependency waves for ${pol.name}.`, type: 'success' });
+                          fetchSchedulerData();
+                        }
+                      }}
+                    >
+                      Dry-Run Stop Wave
+                    </Button>
+                  </div>
+                ))
+              )}
+
+              {waves.length > 0 && (
+                <div className="pt-3 border-t border-border space-y-1.5">
+                  <div className="text-xs font-semibold text-foreground">Recent Wave Executions</div>
+                  {waves.slice(0, 5).map((w: any) => (
+                    <div key={w.id} className="flex items-center justify-between text-[11px] font-mono text-muted-foreground">
+                      <span>{w.direction} · {w.policy_name || w.policy_id}</span>
+                      <Badge variant="outline" className="text-[10px]">{w.status}</Badge>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </CardContent>
+          </Card>
+        </div>
       )}
 
       {/* CREATE SCHEDULE MODAL */}

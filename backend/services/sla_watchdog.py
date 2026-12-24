@@ -127,7 +127,7 @@ class SLAWatchdog:
                 self.watches[w["watch_id"]] = copy.deepcopy(w)
 
     def _save_to_disk(self):
-        """Saves current SLA watches to disk."""
+        """Saves current SLA watches to disk and dual-persists to operational DB."""
         if not self.load_disk:
             return
         try:
@@ -136,6 +136,40 @@ class SLAWatchdog:
                 json.dump(list(self.watches.values()), f, indent=2)
         except Exception as e:
             logger.debug(f"Could not save SLA watches to disk: {e}")
+
+    def _persist_watch_db(self, watch: Dict[str, Any]):
+        """Dual-persists an SLA watch record to PostgreSQL/SQLite when available."""
+        if not self.load_disk:
+            return
+        try:
+            try:
+                from database.connection import SyncSessionLocal, is_operational_db_available
+                from database.models import SLAWatchRecord
+            except ImportError:
+                from backend.database.connection import SyncSessionLocal, is_operational_db_available
+                from backend.database.models import SLAWatchRecord
+            if not (is_operational_db_available() and SyncSessionLocal):
+                return
+            wid = str(watch.get("watch_id") or "")
+            if not wid:
+                return
+            with SyncSessionLocal() as session:
+                row = session.query(SLAWatchRecord).filter_by(watch_id=wid).first()
+                if not row:
+                    session.add(SLAWatchRecord(
+                        watch_id=wid,
+                        resource_id=str(watch.get("resource_id", "unknown")),
+                        status=str(watch.get("status", "MONITORING")),
+                        sla_breached=bool(watch.get("sla_breached", False)),
+                        payload=watch,
+                    ))
+                else:
+                    row.status = str(watch.get("status", row.status))
+                    row.sla_breached = bool(watch.get("sla_breached", False))
+                    row.payload = watch
+                session.commit()
+        except Exception as e:
+            logger.debug(f"SLA watch DB dual-persist fallback: {e}")
 
     def register_watch(
         self,
@@ -177,6 +211,7 @@ class SLAWatchdog:
         }
         self.watches[watch_id] = watch
         self._save_to_disk()
+        self._persist_watch_db(watch)
         logger.info(f"Registered SLA Watchdog period {watch_id} for resource {resource_id}")
         return watch
 
@@ -250,6 +285,7 @@ class SLAWatchdog:
                 watch["status"] = "MONITORING"
 
         self._save_to_disk()
+        self._persist_watch_db(watch)
 
         return {
             "watch_id": watch_id,
@@ -341,6 +377,7 @@ class SLAWatchdog:
         watch["status"] = "ROLLED_BACK"
         watch["sla_breached"] = True
         self._save_to_disk()
+        self._persist_watch_db(watch)
 
         # Synchronize rollback PR into GitOps Audit Ledger
         try:
@@ -370,6 +407,8 @@ class SLAWatchdog:
             }
             gitops_engine.audit_log.insert(0, audit_entry)
             gitops_engine._save_audit_log()
+            if hasattr(gitops_engine, "_persist_pr_record"):
+                gitops_engine._persist_pr_record(audit_entry)
 
         logger.warning(f"Synthesized automated rollback PR for {res_id}: {pr_url}")
         return rollback_pkg

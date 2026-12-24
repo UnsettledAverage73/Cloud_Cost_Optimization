@@ -12,8 +12,10 @@ import re
 from typing import Dict, List, Any, Optional, Tuple
 try:
     from services.currency_converter import currency_converter
+    from services.gpu_governance import is_gpu_instance_type, lookup_gpu_monthly_cost
 except ImportError:
     from backend.services.currency_converter import currency_converter
+    from backend.services.gpu_governance import is_gpu_instance_type, lookup_gpu_monthly_cost
 
 logger = logging.getLogger("cloudpulse.github.engine")
 
@@ -84,10 +86,13 @@ class GitHubAppEngine:
         return hmac.compare_digest(expected_sig, signature_header)
 
     def parse_instance_price(self, instance_type: str) -> float:
-        """Looks up or estimates monthly cost of an EC2 instance type."""
+        """Looks up or estimates monthly cost of an EC2/GPU instance type."""
         inst = instance_type.strip().strip('"').strip("'").lower()
         if inst in INSTANCE_MONTHLY_PRICES:
             return INSTANCE_MONTHLY_PRICES[inst]
+        gpu_cost = lookup_gpu_monthly_cost(inst)
+        if gpu_cost is not None:
+            return gpu_cost
         # Generic heuristic for unknown types
         if "nano" in inst:
             return 4.00
@@ -177,6 +182,39 @@ class GitHubAppEngine:
             delta = a_cost - r_cost
             changes.append({"resource": "EBS Storage (100 GB)", "action": f"Storage `{rv}` ➔ `{av}`", "delta": round(delta, 2)})
 
+        # Detect expensive GPU additions without explicit exception ID
+        has_exception_tag = bool(
+            re.search(r'finops:gpuexceptionid|gpu_exception_id|gpu-exception', diff_text, flags=re.IGNORECASE)
+        )
+        gpu_violations: List[Dict[str, Any]] = []
+        for itype in added_instances:
+            if is_gpu_instance_type(itype) and not has_exception_tag:
+                gpu_cost = lookup_gpu_monthly_cost(itype) or 1200.0
+                gpu_violations.append({
+                    "instance_type": itype,
+                    "estimated_monthly_usd": gpu_cost,
+                    "reason": "Missing FinOps:GPUExceptionId approval tag for restricted GPU family.",
+                })
+                changes.append({
+                    "resource": "GPU Governance Gate",
+                    "action": f"Ungated GPU `{itype}` added without `FinOps:GPUExceptionId`",
+                    "delta": round(gpu_cost, 2),
+                })
+
+        # Recognize positive KEDA / Karpenter scaling diffs
+        if re.search(r'kind:\s*ScaledObject', diff_text) and re.search(r'^\+.*minReplicaCount:\s*0', diff_text, flags=re.MULTILINE):
+            changes.append({
+                "resource": "KEDA ScaledObject",
+                "action": "Enabled scale-to-zero (`minReplicaCount: 0`)",
+                "delta": -32.00,
+            })
+        if re.search(r'kind:\s*NodePool', diff_text) and re.search(r'WhenEmptyOrUnderutilized', diff_text):
+            changes.append({
+                "resource": "Karpenter NodePool",
+                "action": "Enabled `WhenEmptyOrUnderutilized` consolidation",
+                "delta": -50.00,
+            })
+
         # Aggregate additions from other resources (EIP, NAT)
         for c in changes:
             if c["resource"] in ["Elastic IP", "NAT Gateway"]:
@@ -204,6 +242,8 @@ class GitHubAppEngine:
             "monthly_diff": monthly_diff,
             "annual_diff": annual_diff,
             "is_cost_spike": is_spike,
+            "has_gpu_gate_breach": len(gpu_violations) > 0,
+            "gpu_violations": gpu_violations,
             "spike_threshold_usd": self.spike_threshold_usd,
             "changes": changes
         }
@@ -234,7 +274,15 @@ class GitHubAppEngine:
 
         pr_title = f" (PR #{pr_number})" if pr_number else ""
 
-        if diff < 0:
+        if analysis.get("has_gpu_gate_breach"):
+            gv = analysis["gpu_violations"][0]
+            badge = f"🛑 **GPU Governance Gate Breach: `{gv['instance_type']}`** (+{diff_str}/mo)"
+            alert_box = (
+                f"> [!CAUTION]\n"
+                f"> 🛑 **Restricted GPU Family Blocked:** Added `{gv['instance_type']}` without a `FinOps:GPUExceptionId` approval tag.\n"
+                f"> Submit a time-bounded GPU exception in CloudPulse before merging."
+            )
+        elif diff < 0:
             badge = f"🟢 **Cost Reduction: -{diff_str}/mo** (-{diff_annual_str}/yr)"
             alert_box = (
                 "> [!TIP]\n"
@@ -303,7 +351,12 @@ class GitHubAppEngine:
         diff_str = converter.format_dual(abs(diff), primary_currency=currency)
         is_spike = analysis["is_cost_spike"]
 
-        if is_spike:
+        if analysis.get("has_gpu_gate_breach"):
+            gv = analysis["gpu_violations"][0]
+            conclusion = "action_required"
+            title = f"🛑 GPU Gate Breach: {gv['instance_type']} requires FinOps:GPUExceptionId"
+            summary = "Restricted GPU instance added without an approved time-bounded exception."
+        elif is_spike:
             conclusion = "action_required"
             title = f"🚨 Cost Spike: +{diff_str}/mo exceeds threshold (${self.spike_threshold_usd:.2f})"
             summary = (

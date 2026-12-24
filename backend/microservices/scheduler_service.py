@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List
-from fastapi import FastAPI, APIRouter, HTTPException, status, Request
+from fastapi import FastAPI, APIRouter, HTTPException, status, Request, Depends
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -27,22 +27,69 @@ try:
     )
     from services.scheduler_engine import scheduler_engine
     from services.predictive_prewarm import PredictivePrewarmEngine
+    from services.environment_scheduler import (
+        environment_scheduler, sign_override_token, verify_override_token
+    )
+    from services.auto_turnon_automation import (
+        auto_turnon_automation, verify_slack_signature
+    )
+    from services.opencost_engine import opencost_engine
+    from services.rbac_middleware import (
+        RBACSecurityManager, FinOpsPermission, require_permission
+    )
+    from core.config import settings
 except ImportError:
     from backend.microservices.shared_state import (
         _db, _build_aws_session, active_credentials, is_demo_mode
     )
     from backend.services.scheduler_engine import scheduler_engine
     from backend.services.predictive_prewarm import PredictivePrewarmEngine
+    from backend.services.environment_scheduler import (
+        environment_scheduler, sign_override_token, verify_override_token
+    )
+    from backend.services.auto_turnon_automation import (
+        auto_turnon_automation, verify_slack_signature
+    )
+    from backend.services.opencost_engine import opencost_engine
+    from backend.services.rbac_middleware import (
+        RBACSecurityManager, FinOpsPermission, require_permission
+    )
+    from backend.core.config import settings
 
 router = APIRouter(tags=["Scheduler & Workload Microservice"])
 
 
 @router.get("/api/v2/schedules/override")
-async def trigger_schedule_override(job_id: Optional[str] = None, type: str = "KEEP_RUNNING", hours: int = 2, redirect: bool = False):
+async def trigger_schedule_override(
+    job_id: Optional[str] = None,
+    type: str = "KEEP_RUNNING",
+    hours: int = 2,
+    redirect: bool = False,
+    expires: Optional[int] = None,
+    token: Optional[str] = None,
+):
+    target_id = job_id or "all-active"
+    if token or RBACSecurityManager._is_strict_mode():
+        if not token or expires is None or not verify_override_token(target_id, type, int(expires), token):
+            raise HTTPException(
+                status_code=403,
+                detail="Invalid or expired HMAC schedule override token.",
+            )
     try:
         res = scheduler_engine.override_job(job_id=job_id, override_type=type, extension_hours=hours)
     except Exception:
         res = {"status": "success", "override": type, "hours": hours, "job_id": job_id}
+    if job_id:
+        try:
+            environment_scheduler.create_override(
+                resource_id=job_id,
+                extension_hours=hours,
+                approved_by="signed_override_link" if token else "operator",
+                reason=f"Override via link ({type})",
+                override_type=type,
+            )
+        except Exception:
+            pass
 
     if redirect:
         return HTMLResponse(
@@ -64,7 +111,10 @@ async def list_operational_schedules():
 
 
 @router.post("/api/v2/schedules")
-async def create_operational_schedule(payload: Request):
+async def create_operational_schedule(
+    payload: Request,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
     body = await payload.json()
     try:
         schedule = scheduler_engine.create_or_update_schedule(body)
@@ -74,7 +124,10 @@ async def create_operational_schedule(payload: Request):
 
 
 @router.delete("/api/v2/schedules/{schedule_id}")
-async def delete_operational_schedule(schedule_id: str):
+async def delete_operational_schedule(
+    schedule_id: str,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
     success = scheduler_engine.delete_schedule(schedule_id)
     if not success:
         raise HTTPException(status_code=404, detail=f"Schedule {schedule_id} not found")
@@ -100,14 +153,18 @@ async def override_scheduled_job(job_id: str, payload: Request):
 
 
 @router.post("/api/v2/schedules/evaluate-now")
-async def evaluate_schedules_now(dry_run: bool = True):
+async def evaluate_schedules_now(
+    dry_run: Optional[bool] = None,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    effective_dry_run = (not settings.enable_live_scheduling) if dry_run is None else bool(dry_run)
     try:
         session = active_credentials.get("default", {}).get("session") if not is_demo_mode else None
-        await scheduler_engine.run_scheduler_tick(session=session, dry_run=dry_run)
+        await scheduler_engine.run_scheduler_tick(session=session, dry_run=effective_dry_run)
         jobs = scheduler_engine.list_jobs(limit=20)
         return {
             "status": "success",
-            "message": f"Evaluation tick completed (dry_run={dry_run})",
+            "message": f"Evaluation tick completed (dry_run={effective_dry_run})",
             "recent_jobs": jobs
         }
     except Exception as e:
@@ -237,6 +294,260 @@ async def apply_predictive_recommendation(payload: Request):
         "message": f"Activated predictive schedule for {instance_id}",
         "schedule": schedule
     }
+
+
+# =========================================================================
+# PHASE 1: ENVIRONMENT-WIDE SCHEDULE POLICIES, CALENDARS, OVERRIDES & WAVES
+# =========================================================================
+
+@router.get("/api/v2/schedules/policies")
+async def list_environment_policies():
+    policies = environment_scheduler.list_policies()
+    return {
+        "status": "success",
+        "count": len(policies),
+        "live_scheduling_enabled": settings.enable_live_scheduling,
+        "policies": policies,
+    }
+
+
+@router.post("/api/v2/schedules/policies")
+async def upsert_environment_policy(
+    payload: dict,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    try:
+        policy = environment_scheduler.upsert_policy(payload)
+        inv = _db()
+        k8s_wks = getattr(opencost_engine, "workloads", []) if opencost_engine else []
+        targets = environment_scheduler.resolve_targets(policy, inv, k8s_workloads=k8s_wks)
+        return {
+            "status": "success",
+            "policy": policy,
+            "matched_targets_count": len(targets),
+            "matched_targets_preview": targets[:25],
+        }
+    except Exception as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.delete("/api/v2/schedules/policies/{policy_id}")
+async def delete_environment_policy(
+    policy_id: str,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    if not environment_scheduler.delete_policy(policy_id):
+        raise HTTPException(status_code=404, detail=f"Environment policy {policy_id} not found")
+    return {"status": "success", "deleted_id": policy_id}
+
+
+@router.get("/api/v2/schedules/calendars")
+async def list_holiday_calendars():
+    cals = environment_scheduler.list_calendars()
+    return {"status": "success", "count": len(cals), "calendars": cals}
+
+
+@router.post("/api/v2/schedules/calendars")
+async def create_holiday_calendar(
+    payload: dict,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    cal = environment_scheduler.create_calendar(payload)
+    return {"status": "success", "calendar": cal}
+
+
+@router.post("/api/v2/schedules/policies/{policy_id}/execute-wave")
+async def execute_environment_policy_wave(
+    policy_id: str,
+    payload: Optional[dict] = None,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    body = payload or {}
+    direction = str(body.get("direction", "STOP")).upper()
+    if direction not in ("START", "STOP", "PREWARM"):
+        raise HTTPException(status_code=400, detail="direction must be START, STOP, or PREWARM")
+    policy = next((p for p in environment_scheduler.list_policies() if p["id"] == policy_id), None)
+    if not policy:
+        raise HTTPException(status_code=404, detail=f"Environment policy {policy_id} not found")
+    requested_dry_run = body.get("dry_run")
+    effective_dry_run = (not settings.enable_live_scheduling) if requested_dry_run is None else bool(requested_dry_run)
+    session = _build_aws_session() if not is_demo_mode else None
+    k8s_wks = getattr(opencost_engine, "workloads", []) if opencost_engine else []
+    wave = await environment_scheduler.execute_policy_wave(
+        policy=policy,
+        direction=direction,
+        inventory=_db(),
+        k8s_workloads=k8s_wks,
+        session=session,
+        dry_run=effective_dry_run,
+    )
+    return {"status": "success", "wave": wave}
+
+
+@router.get("/api/v2/schedules/waves")
+async def list_schedule_waves(limit: int = 30):
+    waves = environment_scheduler.list_waves(limit=limit)
+    return {"status": "success", "count": len(waves), "waves": waves}
+
+
+@router.post("/api/v2/schedules/overrides")
+async def create_schedule_override(
+    payload: dict,
+    identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    resource_id = payload.get("resource_id")
+    if not resource_id:
+        raise HTTPException(status_code=400, detail="resource_id is required")
+    hours = int(payload.get("extension_hours", 2))
+    override_type = str(payload.get("override_type", "KEEP_RUNNING")).upper()
+    ov = environment_scheduler.create_override(
+        resource_id=resource_id,
+        extension_hours=hours,
+        approved_by=identity.get("user", "operator"),
+        reason=payload.get("reason", "Temporary work extension"),
+        override_type=override_type,
+        policy_id=payload.get("policy_id"),
+    )
+    expires_ts = int(datetime.fromisoformat(ov["expires_at"].replace("Z", "+00:00")).timestamp())
+    ov["signed_token"] = sign_override_token(resource_id, override_type, expires_ts)
+    ov["expires_ts"] = expires_ts
+    return {"status": "success", "override": ov}
+
+
+@router.get("/api/v2/schedules/rds-7day-alerts")
+async def get_rds_7day_restart_alerts():
+    alerts = environment_scheduler.detect_rds_7day_restarts(_db())
+    return {"status": "success", "count": len(alerts), "alerts": alerts}
+
+
+# =========================================================================
+# PRIORITY AUTO TURN-ON AUTOMATION (4 EVALUATED TECHNIQUES + WAKE-UP TTL)
+# =========================================================================
+
+@router.get("/api/v2/schedules/turn-on/strategies")
+async def list_auto_turnon_strategies():
+    """Returns comparison matrix for all 4 evaluated auto turn-on automation techniques."""
+    strategies = auto_turnon_automation.list_strategies()
+    return {
+        "status": "success",
+        "count": len(strategies),
+        "default_strategy": os.getenv("DEFAULT_AUTO_TURNON_STRATEGY", "eventbridge_lambda"),
+        "strategies": strategies,
+    }
+
+
+@router.post("/api/v2/schedules/turn-on/recommend")
+async def recommend_auto_turnon_strategy(payload: dict):
+    """Scores and recommends the best auto turn-on strategy for a workload profile."""
+    return {"status": "success", **auto_turnon_automation.recommend_strategy(payload)}
+
+
+@router.post("/api/v2/schedules/turn-on/generate")
+async def generate_auto_turnon_artifact(payload: dict):
+    """Generates Terraform HCL, Lambda Python, SSM Automation YAML, Slack manifest, or SQS/KEDA YAML."""
+    strategy_id = str(payload.get("strategy_id") or "eventbridge_lambda")
+    try:
+        return {"status": "success", **auto_turnon_automation.generate_artifact(strategy_id, payload.get("config") or payload)}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/v2/schedules/turn-on/wake")
+async def trigger_on_demand_wakeup(
+    payload: dict,
+    identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    """Wakes up an environment or resource list in DB-before-app order with an automatic shutdown TTL timer."""
+    requested_dry_run = payload.get("dry_run")
+    effective_dry_run = (not settings.enable_live_scheduling) if requested_dry_run is None else bool(requested_dry_run)
+    session = _build_aws_session() if not is_demo_mode else None
+    k8s_wks = getattr(opencost_engine, "workloads", []) if opencost_engine else []
+    try:
+        lease = auto_turnon_automation.wake_up(
+            inventory=_db(),
+            k8s_workloads=k8s_wks,
+            resource_ids=payload.get("resource_ids"),
+            environment=payload.get("environment"),
+            ttl_minutes=int(payload.get("ttl_minutes", os.getenv("DEFAULT_WAKEUP_TTL_MINUTES", "120"))),
+            requested_by=identity.get("user", "operator"),
+            reason=payload.get("reason", "On-demand wake-up"),
+            session=session,
+            dry_run=effective_dry_run,
+        )
+        return {"status": "success", "lease": lease}
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/api/v2/schedules/turn-on/wake/slack")
+async def handle_slack_wakeup_webhook(request: Request):
+    """Slack slash-command webhook (`/cloudpulse wake <env|id> [ttl_min]` | `sleep` | `status`)."""
+    raw_body = await request.body()
+    ts = request.headers.get("X-Slack-Request-Timestamp")
+    sig = request.headers.get("X-Slack-Signature")
+    if not verify_slack_signature(ts, raw_body, sig):
+        raise HTTPException(status_code=403, detail="Invalid Slack request signature.")
+
+    content_type = request.headers.get("content-type", "")
+    if "application/json" in content_type:
+        data = await request.json()
+    else:
+        import urllib.parse
+        parsed = urllib.parse.parse_qs(raw_body.decode("utf-8"))
+        data = {k: v[0] for k, v in parsed.items()}
+
+    command_text = str(data.get("text") or "")
+    user_name = str(data.get("user_name") or data.get("user") or "slack-user")
+    session = _build_aws_session() if not is_demo_mode else None
+    k8s_wks = getattr(opencost_engine, "workloads", []) if opencost_engine else []
+    try:
+        return auto_turnon_automation.handle_slack_command(
+            command_text=command_text,
+            user_name=user_name,
+            inventory=_db(),
+            k8s_workloads=k8s_wks,
+            session=session,
+            dry_run=not settings.enable_live_scheduling,
+        )
+    except ValueError as exc:
+        return {"response_type": "ephemeral", "text": f"⚠️ {exc}"}
+
+
+@router.get("/api/v2/schedules/turn-on/wakeups")
+async def list_on_demand_wakeups(active_only: bool = False):
+    leases = auto_turnon_automation.list_wakeups(active_only=active_only)
+    return {"status": "success", "count": len(leases), "wakeups": leases}
+
+
+@router.post("/api/v2/schedules/turn-on/wakeups/{lease_id}/sleep")
+async def sleep_on_demand_wakeup(
+    lease_id: str,
+    dry_run: Optional[bool] = None,
+    identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    effective_dry_run = (not settings.enable_live_scheduling) if dry_run is None else bool(dry_run)
+    session = _build_aws_session() if not is_demo_mode else None
+    try:
+        lease = auto_turnon_automation.sleep_lease(
+            lease_id=lease_id,
+            session=session,
+            dry_run=effective_dry_run,
+            reason=f"Manual sleep by {identity.get('user', 'operator')}",
+        )
+        return {"status": "success", "lease": lease}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+
+
+@router.post("/api/v2/schedules/turn-on/wakeups/sweep")
+async def sweep_expired_wakeups(
+    dry_run: Optional[bool] = None,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    effective_dry_run = (not settings.enable_live_scheduling) if dry_run is None else bool(dry_run)
+    session = _build_aws_session() if not is_demo_mode else None
+    stopped = auto_turnon_automation.sweep_expired_wakeups(session=session, dry_run=effective_dry_run)
+    return {"status": "success", "stopped_count": len(stopped), "stopped": stopped}
 
 
 # Standalone Microservice FastAPI App definition

@@ -45,6 +45,39 @@ class GitOpsRemediationEngine:
         except Exception as e:
             logger.debug(f"Could not save GitOps audit log to disk: {e}")
 
+    def _persist_pr_record(self, package: Dict[str, Any]):
+        """Dual-persists GitOps PR records to operational DB when available."""
+        try:
+            try:
+                from database.connection import SyncSessionLocal, is_operational_db_available
+                from database.models import GitOpsPullRequestRecord
+            except ImportError:
+                from backend.database.connection import SyncSessionLocal, is_operational_db_available
+                from backend.database.models import GitOpsPullRequestRecord
+            if not (is_operational_db_available() and SyncSessionLocal):
+                return
+            pr_id = str(package.get("pr_id") or uuid.uuid4().hex[:8])
+            with SyncSessionLocal() as session:
+                existing = session.query(GitOpsPullRequestRecord).filter_by(pr_id=pr_id).first()
+                savings_val = float(package.get("estimated_monthly_savings", package.get("total_monthly_savings", 0.0)) or 0.0)
+                if not existing:
+                    session.add(GitOpsPullRequestRecord(
+                        pr_id=pr_id,
+                        repo_name=str(package.get("repo_name", "infrastructure/aws-workloads")),
+                        branch_name=str(package.get("branch_name", "")),
+                        title=str(package.get("title", "")),
+                        status=str(package.get("status", "pr_ready")),
+                        estimated_monthly_savings=savings_val,
+                        is_rollback=bool(package.get("is_rollback", False)),
+                        payload=package,
+                    ))
+                else:
+                    existing.status = str(package.get("status", existing.status))
+                    existing.payload = package
+                session.commit()
+        except Exception as e:
+            logger.debug(f"GitOps DB dual-persist fallback: {e}")
+
     def evaluate_preflight_safety(
         self,
         resource_id: str,
@@ -179,6 +212,7 @@ class GitOpsRemediationEngine:
         # Record to audit trail
         self.audit_log.insert(0, package)
         self._save_audit_log()
+        self._persist_pr_record(package)
         return package
 
     def create_batch_remediation_pr(
@@ -308,9 +342,31 @@ class GitOpsRemediationEngine:
 
         self.audit_log.insert(0, package)
         self._save_audit_log()
+        self._persist_pr_record(package)
         return package
 
     def get_audit_trail(self, limit: int = 50) -> List[Dict[str, Any]]:
+        if self.audit_log:
+            return self.audit_log[:limit]
+        try:
+            try:
+                from database.connection import SyncSessionLocal, is_operational_db_available
+                from database.models import GitOpsPullRequestRecord
+            except ImportError:
+                from backend.database.connection import SyncSessionLocal, is_operational_db_available
+                from backend.database.models import GitOpsPullRequestRecord
+            if is_operational_db_available() and SyncSessionLocal:
+                with SyncSessionLocal() as session:
+                    rows = (
+                        session.query(GitOpsPullRequestRecord)
+                        .order_by(GitOpsPullRequestRecord.created_at.desc())
+                        .limit(limit)
+                        .all()
+                    )
+                    if rows:
+                        return [r.payload for r in rows if isinstance(r.payload, dict)]
+        except Exception:
+            pass
         return self.audit_log[:limit]
 
 

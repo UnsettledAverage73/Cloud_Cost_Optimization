@@ -9,7 +9,7 @@ import os
 import sys
 from pathlib import Path
 from typing import Optional, Dict, Any, List
-from fastapi import FastAPI, APIRouter, HTTPException, status
+from fastapi import FastAPI, APIRouter, HTTPException, status, Depends
 from fastapi.middleware.cors import CORSMiddleware
 
 _backend_dir = Path(__file__).resolve().parent.parent
@@ -28,6 +28,9 @@ try:
     from services.opencost_engine import opencost_engine
     from engines.focus_lakehouse import focus_lakehouse
     from copilot.jew_architect import jew_architect
+    from services.ai_gateway import ai_gateway
+    from services.gpu_governance import gpu_governance_service
+    from services.rbac_middleware import FinOpsPermission, require_permission
 except ImportError:
     from backend.microservices.shared_state import _db, finops_agent
     from backend.copilot.agent import FinOpsAutonomousCopilot
@@ -38,6 +41,9 @@ except ImportError:
     from backend.services.opencost_engine import opencost_engine
     from backend.engines.focus_lakehouse import focus_lakehouse
     from backend.copilot.jew_architect import jew_architect
+    from backend.services.ai_gateway import ai_gateway
+    from backend.services.gpu_governance import gpu_governance_service
+    from backend.services.rbac_middleware import FinOpsPermission, require_permission
 
 router = APIRouter(tags=["Copilot & Architect Microservice"])
 copilot_agent = FinOpsAutonomousCopilot()
@@ -48,12 +54,14 @@ async def chat_with_finops_agent(payload: dict):
     """
     Autonomous FinOps AI Assistant query router:
     Supports slash commands (/audit, /optimize, /forecast, /health, /pricing, /remediate)
-    and natural language FinOps questions via local Ollama or cloud LLMs.
+    and natural language FinOps questions routed through the Workload-Aware AI Gateway.
     """
     query = payload.get("query") or payload.get("prompt")
     if not query:
         raise HTTPException(status_code=400, detail="Query parameter is required")
     finops_agent.data_store = _db()
+    if hasattr(finops_agent, "ask_async"):
+        return await finops_agent.ask_async(query, tenant_id=payload.get("tenant_id", "org-default"))
     return finops_agent.ask(query)
 
 
@@ -67,6 +75,7 @@ async def copilot_chat(payload: dict):
     - Terraform/OpenTofu PR generation
     """
     user_message = payload.get("message") or payload.get("prompt") or payload.get("query") or ""
+    history = payload.get("history") or []
     import time
     t0 = time.perf_counter()
     try:
@@ -297,8 +306,122 @@ async def get_copilot_status():
             "/api/v2/copilot/generate-iac-pr",
             "/api/v2/copilot/pricing",
             "/api/v2/architect/chat",
+            "/api/v2/ai/routing-metrics",
+            "/api/v2/ai/gateway/complete",
+            "/api/v2/gpu/audit",
+            "/api/v2/gpu/exceptions",
         ]
     }
+
+
+# =========================================================================
+# PHASE 2: WORKLOAD-AWARE AI GATEWAY & GPU GOVERNANCE ENDPOINTS
+# =========================================================================
+
+@router.post("/api/v2/ai/gateway/complete")
+async def ai_gateway_complete(payload: dict):
+    """Direct endpoint exposing tier classification, caching, coalescing, and budget enforcement."""
+    prompt = payload.get("prompt") or payload.get("query") or payload.get("message") or ""
+    if not prompt:
+        raise HTTPException(status_code=400, detail="prompt is required")
+    return await ai_gateway.complete_async(
+        prompt=prompt,
+        system_prompt=payload.get("system_prompt"),
+        task_hint=payload.get("task_hint"),
+        tenant_id=payload.get("tenant_id", "org-default"),
+        endpoint="ai_gateway_complete",
+        inventory_fingerprint=payload.get("inventory_fingerprint", ""),
+        max_tokens=int(payload.get("max_tokens", 800)),
+        temperature=float(payload.get("temperature", 0.2)),
+        deterministic_fallback=payload.get("deterministic_fallback"),
+    )
+
+
+@router.get("/api/v2/ai/routing-metrics")
+async def get_ai_routing_metrics():
+    """Returns AI Gateway tier distribution, cache/dedup hit rate, spend, and estimated savings."""
+    return ai_gateway.get_routing_metrics()
+
+
+@router.delete("/api/v2/ai/cache")
+async def clear_ai_gateway_cache(
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.QUERY_COPILOT)),
+):
+    ai_gateway.clear_caches()
+    return {"status": "success", "message": "AI Gateway exact and semantic caches cleared."}
+
+
+@router.get("/api/v2/gpu/audit")
+async def get_gpu_governance_audit():
+    """Audits EC2 and Kubernetes workloads for ungated or idle expensive GPU families."""
+    k8s_wks = getattr(opencost_engine, "workloads", []) if opencost_engine else []
+    audit = gpu_governance_service.audit_fleet_gpus(_db(), k8s_workloads=k8s_wks)
+    return {
+        "status": "success",
+        **audit,
+    }
+
+
+@router.get("/api/v2/gpu/exceptions")
+async def list_gpu_exceptions(status_filter: Optional[str] = None):
+    exceptions = gpu_governance_service.list_exceptions(status_filter=status_filter)
+    return {"status": "success", "count": len(exceptions), "exceptions": exceptions}
+
+
+@router.post("/api/v2/gpu/exceptions")
+async def request_gpu_exception(
+    payload: dict,
+    identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.QUERY_COPILOT)),
+):
+    target = payload.get("resource_id_or_family") or payload.get("instance_type") or payload.get("family")
+    if not target:
+        raise HTTPException(status_code=400, detail="resource_id_or_family is required")
+    rec = gpu_governance_service.request_exception(
+        resource_id_or_family=target,
+        owner=payload.get("owner") or identity.get("user", "developer@cloudpulse.io"),
+        justification=payload.get("justification", "ML training / inference workload"),
+        max_monthly_budget_usd=float(payload.get("max_monthly_budget_usd", 1000.0)),
+        ttl_days=int(payload.get("ttl_days", 14)),
+        provider=payload.get("provider", "aws"),
+        account_id=payload.get("account_id"),
+    )
+    return {"status": "success", "exception": rec}
+
+
+@router.post("/api/v2/gpu/exceptions/{exception_id}/approve")
+async def approve_gpu_exception(
+    exception_id: str,
+    identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.APPROVE_GPU_EXCEPTION)),
+):
+    try:
+        rec = gpu_governance_service.approve_exception(exception_id, approved_by=identity.get("user", "admin"))
+        return {"status": "success", "exception": rec}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/api/v2/gpu/exceptions/{exception_id}/reject")
+async def reject_gpu_exception(
+    exception_id: str,
+    identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.APPROVE_GPU_EXCEPTION)),
+):
+    try:
+        rec = gpu_governance_service.reject_exception(exception_id, rejected_by=identity.get("user", "admin"))
+        return {"status": "success", "exception": rec}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.post("/api/v2/gpu/exceptions/{exception_id}/revoke")
+async def revoke_gpu_exception(
+    exception_id: str,
+    identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.APPROVE_GPU_EXCEPTION)),
+):
+    try:
+        rec = gpu_governance_service.revoke_exception(exception_id, revoked_by=identity.get("user", "admin"))
+        return {"status": "success", "exception": rec}
+    except KeyError as e:
+        raise HTTPException(status_code=404, detail=str(e))
 
 
 # Standalone Microservice FastAPI App definition

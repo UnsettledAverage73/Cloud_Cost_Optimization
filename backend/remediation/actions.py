@@ -1,5 +1,5 @@
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 try:
     import boto3
@@ -154,6 +154,46 @@ class SafeRemediationExecutor:
                 res = self._delete_ebs_snapshot(resource_id)
             elif action_norm in ["revoke_open_port"]:
                 res = self._revoke_security_group_port(resource_id, extra.get("port", 22))
+            elif action_norm in ["stop_rds_instance"]:
+                res = self._stop_rds_instance(resource_id, snapshot_id=extra.get("snapshot_id"))
+            elif action_norm in ["start_rds_instance"]:
+                res = self._start_rds_instance(resource_id)
+            elif action_norm in ["stop_rds_cluster"]:
+                res = self._stop_rds_cluster(resource_id)
+            elif action_norm in ["start_rds_cluster"]:
+                res = self._start_rds_cluster(resource_id)
+            elif action_norm in ["scale_asg_zero"]:
+                res = self._scale_asg_zero(resource_id)
+            elif action_norm in ["restore_asg"]:
+                res = self._restore_asg(
+                    resource_id,
+                    min_size=extra.get("min_size"),
+                    desired_capacity=extra.get("desired_capacity"),
+                )
+            elif action_norm in ["scale_ecs_zero"]:
+                res = self._scale_ecs_zero(
+                    resource_id,
+                    cluster=extra.get("cluster", "default"),
+                )
+            elif action_norm in ["restore_ecs"]:
+                res = self._restore_ecs(
+                    resource_id,
+                    cluster=extra.get("cluster", "default"),
+                    desired_count=extra.get("desired_count"),
+                )
+            elif action_norm in ["park_k8s_workload"]:
+                res = self._park_k8s_workload(
+                    resource_id,
+                    namespace=extra.get("namespace", "default"),
+                    kind=extra.get("kind", "Deployment"),
+                )
+            elif action_norm in ["restore_k8s_workload"]:
+                res = self._restore_k8s_workload(
+                    resource_id,
+                    namespace=extra.get("namespace", "default"),
+                    kind=extra.get("kind", "Deployment"),
+                    replicas=extra.get("replicas"),
+                )
             else:
                 res = {
                     "success": False,
@@ -666,4 +706,237 @@ class SafeRemediationExecutor:
             "resource_id": resource_id,
             "mode": "simulated",
             "message": f"Remediation action {action} completed in simulated mode.",
+        }
+
+    # ------------------------------------------------------------------
+    # Multi-Resource Environment Schedule Executors (RDS, ASG, ECS, K8s)
+    # ------------------------------------------------------------------
+    def _stop_rds_instance(self, db_instance_id: str, snapshot_id: Optional[str] = None) -> Dict[str, Any]:
+        rds = self.session.client("rds", region_name=self.region)
+        kwargs: Dict[str, Any] = {"DBInstanceIdentifier": db_instance_id}
+        if snapshot_id:
+            kwargs["DBSnapshotIdentifier"] = snapshot_id
+        resp = rds.stop_db_instance(**kwargs)
+        inst = resp.get("DBInstance", {})
+        return {
+            "success": True,
+            "action": "stop_rds_instance",
+            "resource_id": db_instance_id,
+            "status": inst.get("DBInstanceStatus", "stopping"),
+            "snapshot_id": snapshot_id,
+            "note": "AWS automatically restarts stopped RDS instances after 7 days; schedule engine monitors and re-stops.",
+            "message": f"RDS instance {db_instance_id} transitioning to stopped.",
+        }
+
+    def _start_rds_instance(self, db_instance_id: str) -> Dict[str, Any]:
+        rds = self.session.client("rds", region_name=self.region)
+        resp = rds.start_db_instance(DBInstanceIdentifier=db_instance_id)
+        inst = resp.get("DBInstance", {})
+        return {
+            "success": True,
+            "action": "start_rds_instance",
+            "resource_id": db_instance_id,
+            "status": inst.get("DBInstanceStatus", "starting"),
+            "message": f"RDS instance {db_instance_id} transitioning to available.",
+        }
+
+    def _stop_rds_cluster(self, db_cluster_id: str) -> Dict[str, Any]:
+        rds = self.session.client("rds", region_name=self.region)
+        resp = rds.stop_db_cluster(DBClusterIdentifier=db_cluster_id)
+        cluster = resp.get("DBCluster", {})
+        return {
+            "success": True,
+            "action": "stop_rds_cluster",
+            "resource_id": db_cluster_id,
+            "status": cluster.get("Status", "stopping"),
+            "message": f"Aurora/RDS cluster {db_cluster_id} transitioning to stopped.",
+        }
+
+    def _start_rds_cluster(self, db_cluster_id: str) -> Dict[str, Any]:
+        rds = self.session.client("rds", region_name=self.region)
+        resp = rds.start_db_cluster(DBClusterIdentifier=db_cluster_id)
+        cluster = resp.get("DBCluster", {})
+        return {
+            "success": True,
+            "action": "start_rds_cluster",
+            "resource_id": db_cluster_id,
+            "status": cluster.get("Status", "starting"),
+            "message": f"Aurora/RDS cluster {db_cluster_id} transitioning to available.",
+        }
+
+    def _scale_asg_zero(self, asg_name: str) -> Dict[str, Any]:
+        asg = self.session.client("autoscaling", region_name=self.region)
+        desc = asg.describe_auto_scaling_groups(AutoScalingGroupNames=[asg_name])
+        groups = desc.get("AutoScalingGroups", [])
+        if not groups:
+            return {"success": False, "status": "NOT_FOUND", "message": f"ASG {asg_name} not found."}
+        grp = groups[0]
+        saved_min = int(grp.get("MinSize", 1))
+        saved_desired = int(grp.get("DesiredCapacity", saved_min))
+        saved_max = int(grp.get("MaxSize", max(saved_desired, 1)))
+        asg.create_or_update_tags(Tags=[
+            {"ResourceId": asg_name, "ResourceType": "auto-scaling-group", "Key": "FinOps:SavedMinSize", "Value": str(saved_min), "PropagateAtLaunch": False},
+            {"ResourceId": asg_name, "ResourceType": "auto-scaling-group", "Key": "FinOps:SavedDesiredCapacity", "Value": str(saved_desired), "PropagateAtLaunch": False},
+        ])
+        asg.update_auto_scaling_group(
+            AutoScalingGroupName=asg_name,
+            MinSize=0,
+            DesiredCapacity=0,
+        )
+        return {
+            "success": True,
+            "action": "scale_asg_zero",
+            "resource_id": asg_name,
+            "saved_state": {"min_size": saved_min, "desired_capacity": saved_desired, "max_size": saved_max},
+            "message": f"Scaled ASG {asg_name} down to 0 (saved min={saved_min}, desired={saved_desired}).",
+        }
+
+    def _restore_asg(
+        self,
+        asg_name: str,
+        min_size: Optional[int] = None,
+        desired_capacity: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        asg = self.session.client("autoscaling", region_name=self.region)
+        desc = asg.describe_auto_scaling_groups(AutoScalingGroupNames=[asg_name])
+        groups = desc.get("AutoScalingGroups", [])
+        if not groups:
+            return {"success": False, "status": "NOT_FOUND", "message": f"ASG {asg_name} not found."}
+        grp = groups[0]
+        tag_map = {t.get("Key"): t.get("Value") for t in grp.get("Tags", [])}
+        target_min = int(min_size if min_size is not None else tag_map.get("FinOps:SavedMinSize", 1))
+        target_desired = int(desired_capacity if desired_capacity is not None else tag_map.get("FinOps:SavedDesiredCapacity", max(target_min, 1)))
+        asg.update_auto_scaling_group(
+            AutoScalingGroupName=asg_name,
+            MinSize=target_min,
+            DesiredCapacity=target_desired,
+        )
+        return {
+            "success": True,
+            "action": "restore_asg",
+            "resource_id": asg_name,
+            "restored_state": {"min_size": target_min, "desired_capacity": target_desired},
+            "message": f"Restored ASG {asg_name} to min={target_min}, desired={target_desired}.",
+        }
+
+    def _scale_ecs_zero(self, service_name: str, cluster: str = "default") -> Dict[str, Any]:
+        ecs = self.session.client("ecs", region_name=self.region)
+        desc = ecs.describe_services(cluster=cluster, services=[service_name])
+        services = desc.get("services", [])
+        if not services:
+            return {"success": False, "status": "NOT_FOUND", "message": f"ECS service {service_name} not found in cluster {cluster}."}
+        svc = services[0]
+        saved_desired = int(svc.get("desiredCount", 1))
+        ecs.update_service(cluster=cluster, service=service_name, desiredCount=0)
+        return {
+            "success": True,
+            "action": "scale_ecs_zero",
+            "resource_id": service_name,
+            "cluster": cluster,
+            "saved_state": {"desired_count": saved_desired, "cluster": cluster},
+            "message": f"Scaled ECS service {cluster}/{service_name} to 0 (saved desired={saved_desired}).",
+        }
+
+    def _restore_ecs(self, service_name: str, cluster: str = "default", desired_count: Optional[int] = None) -> Dict[str, Any]:
+        ecs = self.session.client("ecs", region_name=self.region)
+        target_count = int(desired_count if desired_count is not None else 1)
+        ecs.update_service(cluster=cluster, service=service_name, desiredCount=target_count)
+        return {
+            "success": True,
+            "action": "restore_ecs",
+            "resource_id": service_name,
+            "cluster": cluster,
+            "restored_state": {"desired_count": target_count},
+            "message": f"Restored ECS service {cluster}/{service_name} to desiredCount={target_count}.",
+        }
+
+    def _park_k8s_workload(self, workload_name: str, namespace: str = "default", kind: str = "Deployment") -> Dict[str, Any]:
+        import shutil
+        import subprocess
+        import json as _json
+
+        kubectl_bin = shutil.which("kubectl")
+        if not kubectl_bin:
+            return {
+                "success": True,
+                "action": "park_k8s_workload",
+                "resource_id": f"{namespace}/{workload_name}",
+                "mode": "patch_plan",
+                "saved_state": {"namespace": namespace, "workload": workload_name, "kind": kind, "replicas": 1},
+                "patch_command": f"kubectl -n {namespace} scale {kind.lower()}/{workload_name} --replicas=0",
+                "message": f"Prepared scale-to-zero command for {kind} {namespace}/{workload_name}.",
+            }
+        get_proc = subprocess.run(
+            [kubectl_bin, "-n", namespace, "get", kind.lower(), workload_name, "-o", "json"],
+            capture_output=True, text=True, timeout=6.0,
+        )
+        saved_replicas = 1
+        if get_proc.returncode == 0:
+            spec = _json.loads(get_proc.stdout).get("spec", {})
+            saved_replicas = int(spec.get("replicas", 1))
+        subprocess.run(
+            [kubectl_bin, "-n", namespace, "annotate", kind.lower(), workload_name,
+             f"cloudpulse.io/parked-replicas={saved_replicas}", "--overwrite"],
+            capture_output=True, text=True, timeout=6.0,
+        )
+        scale_proc = subprocess.run(
+            [kubectl_bin, "-n", namespace, "scale", f"{kind.lower()}/{workload_name}", "--replicas=0"],
+            capture_output=True, text=True, timeout=6.0,
+        )
+        if scale_proc.returncode != 0:
+            return {"success": False, "status": "KUBECTL_ERROR", "message": scale_proc.stderr.strip()}
+        return {
+            "success": True,
+            "action": "park_k8s_workload",
+            "resource_id": f"{namespace}/{workload_name}",
+            "saved_state": {"namespace": namespace, "workload": workload_name, "kind": kind, "replicas": saved_replicas},
+            "message": f"Parked {kind} {namespace}/{workload_name} at 0 replicas (saved {saved_replicas}).",
+        }
+
+    def _restore_k8s_workload(
+        self,
+        workload_name: str,
+        namespace: str = "default",
+        kind: str = "Deployment",
+        replicas: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        import shutil
+        import subprocess
+        import json as _json
+
+        kubectl_bin = shutil.which("kubectl")
+        if not kubectl_bin:
+            target = int(replicas if replicas is not None else 1)
+            return {
+                "success": True,
+                "action": "restore_k8s_workload",
+                "resource_id": f"{namespace}/{workload_name}",
+                "mode": "patch_plan",
+                "restored_state": {"replicas": target},
+                "patch_command": f"kubectl -n {namespace} scale {kind.lower()}/{workload_name} --replicas={target}",
+                "message": f"Prepared restore command for {kind} {namespace}/{workload_name} to {target} replicas.",
+            }
+        target_replicas = replicas
+        if target_replicas is None:
+            get_proc = subprocess.run(
+                [kubectl_bin, "-n", namespace, "get", kind.lower(), workload_name, "-o", "json"],
+                capture_output=True, text=True, timeout=6.0,
+            )
+            if get_proc.returncode == 0:
+                anns = _json.loads(get_proc.stdout).get("metadata", {}).get("annotations", {})
+                target_replicas = int(anns.get("cloudpulse.io/parked-replicas", 1))
+            else:
+                target_replicas = 1
+        scale_proc = subprocess.run(
+            [kubectl_bin, "-n", namespace, "scale", f"{kind.lower()}/{workload_name}", f"--replicas={int(target_replicas)}"],
+            capture_output=True, text=True, timeout=6.0,
+        )
+        if scale_proc.returncode != 0:
+            return {"success": False, "status": "KUBECTL_ERROR", "message": scale_proc.stderr.strip()}
+        return {
+            "success": True,
+            "action": "restore_k8s_workload",
+            "resource_id": f"{namespace}/{workload_name}",
+            "restored_state": {"replicas": int(target_replicas)},
+            "message": f"Restored {kind} {namespace}/{workload_name} to {int(target_replicas)} replicas.",
         }

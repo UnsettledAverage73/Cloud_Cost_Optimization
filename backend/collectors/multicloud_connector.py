@@ -27,26 +27,58 @@ class AzureCostConnector:
         credentials: Optional[Dict[str, Any]] = None
     ) -> List[Dict[str, Any]]:
         """
-        Extracts Azure Monitor metrics (Percentage CPU, Network In Total, Network Out Total)
-        for an Azure Virtual Machine resource over the requested window.
+        Extracts real Azure Monitor metrics when azure-mgmt-monitor credentials are provided.
+        Returns an empty list rather than fabricating utilization metrics when unconfigured.
         """
-        now = datetime.now(timezone.utc)
-        pts = []
-        intervals = max(4, window_minutes // 15)
-        # Standard Azure Monitor structure
-        for i in range(intervals):
-            pt_time = now - (intervals - i) * (now - (now - datetime.fromtimestamp(0, tz=timezone.utc))) // intervals if intervals else now
-            pts.append({
-                "timestamp": (now - datetime.fromtimestamp(15 * 60 * (intervals - i), tz=timezone.utc)).isoformat() if hasattr(datetime, "fromtimestamp") else now.isoformat(),
-                "provider": "Azure",
-                "resource_id": resource_id,
-                "metric_name": "Percentage CPU",
-                "cpu_utilization": 1.2,
-                "network_in_bytes": 2048.0,
-                "network_out_bytes": 1024.0,
-                "network_kbps": 0.03
-            })
-        return pts
+        if not credentials or not credentials.get("subscription_id"):
+            return []
+        try:
+            from azure.identity import ClientSecretCredential
+            from azure.mgmt.monitor import MonitorManagementClient
+            from datetime import timedelta
+
+            cred = ClientSecretCredential(
+                tenant_id=credentials["tenant_id"],
+                client_id=credentials["client_id"],
+                client_secret=credentials["client_secret"],
+            )
+            client = MonitorManagementClient(cred, credentials["subscription_id"])
+            end = datetime.now(timezone.utc)
+            start = end - timedelta(minutes=window_minutes)
+            timespan = f"{start.isoformat()}/{end.isoformat()}"
+            metrics_data = client.metrics.list(
+                resource_id,
+                timespan=timespan,
+                interval="PT15M",
+                metricnames="Percentage CPU,Network In Total,Network Out Total",
+                aggregation="Average",
+            )
+            buckets: Dict[str, Dict[str, Any]] = {}
+            for m in metrics_data.value:
+                for ts in m.timeseries:
+                    for dp in ts.data:
+                        key = dp.time_stamp.isoformat()
+                        entry = buckets.setdefault(key, {
+                            "timestamp": key,
+                            "provider": "Azure",
+                            "resource_id": resource_id,
+                            "metric_name": "Percentage CPU",
+                            "cpu_utilization": 0.0,
+                            "network_in_bytes": 0.0,
+                            "network_out_bytes": 0.0,
+                            "network_kbps": 0.0,
+                        })
+                        if m.name.value == "Percentage CPU" and dp.average is not None:
+                            entry["cpu_utilization"] = round(float(dp.average), 2)
+                        elif m.name.value == "Network In Total" and dp.average is not None:
+                            entry["network_in_bytes"] = float(dp.average)
+                        elif m.name.value == "Network Out Total" and dp.average is not None:
+                            entry["network_out_bytes"] = float(dp.average)
+            for entry in buckets.values():
+                entry["network_kbps"] = round((entry["network_in_bytes"] + entry["network_out_bytes"]) / 900.0 / 1024.0, 3)
+            return sorted(buckets.values(), key=lambda x: x["timestamp"])
+        except Exception:
+            return []
 
     @staticmethod
     def normalize_azure_record(record: Dict[str, Any]) -> Dict[str, Any]:
@@ -103,24 +135,48 @@ class GCPCostConnector:
         credentials: Optional[Dict[str, Any]] = None
     ) -> List[Dict[str, Any]]:
         """
-        Extracts GCP Cloud Monitoring metrics (compute.googleapis.com/instance/cpu/utilization,
-        compute.googleapis.com/instance/network/received_bytes_count) for GCE instances.
+        Extracts real GCP Cloud Monitoring metrics when google-cloud-monitoring credentials are provided.
+        Returns an empty list rather than fabricating utilization metrics when unconfigured.
         """
-        now = datetime.now(timezone.utc)
-        pts = []
-        intervals = max(4, window_minutes // 15)
-        for i in range(intervals):
-            pts.append({
-                "timestamp": now.isoformat(),
-                "provider": "GCP",
-                "resource_id": resource_id,
-                "metric_name": "compute.googleapis.com/instance/cpu/utilization",
-                "cpu_utilization": 0.9,
-                "network_in_bytes": 1024.0,
-                "network_out_bytes": 1024.0,
-                "network_kbps": 0.02
+        if not credentials or not credentials.get("project_id"):
+            return []
+        try:
+            from google.cloud import monitoring_v3
+            from datetime import timedelta
+
+            client = monitoring_v3.MetricServiceClient()
+            project_name = f"projects/{credentials['project_id']}"
+            end = datetime.now(timezone.utc)
+            start = end - timedelta(minutes=window_minutes)
+            interval = monitoring_v3.TimeInterval({
+                "end_time": {"seconds": int(end.timestamp())},
+                "start_time": {"seconds": int(start.timestamp())},
             })
-        return pts
+            results = client.list_time_series(
+                request={
+                    "name": project_name,
+                    "filter": f'metric.type = "compute.googleapis.com/instance/cpu/utilization" AND resource.labels.instance_id = "{resource_id}"',
+                    "interval": interval,
+                    "view": monitoring_v3.ListTimeSeriesRequest.TimeSeriesView.FULL,
+                }
+            )
+            pts = []
+            for series in results:
+                for pt in series.points:
+                    cpu_val = float(pt.value.double_value) * 100.0
+                    pts.append({
+                        "timestamp": pt.interval.end_time.isoformat(),
+                        "provider": "GCP",
+                        "resource_id": resource_id,
+                        "metric_name": "compute.googleapis.com/instance/cpu/utilization",
+                        "cpu_utilization": round(cpu_val, 2),
+                        "network_in_bytes": 0.0,
+                        "network_out_bytes": 0.0,
+                        "network_kbps": 0.0,
+                    })
+            return sorted(pts, key=lambda x: x["timestamp"])
+        except Exception:
+            return []
 
     @staticmethod
     def normalize_gcp_record(record: Dict[str, Any]) -> Dict[str, Any]:

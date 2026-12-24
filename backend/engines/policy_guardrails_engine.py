@@ -66,6 +66,28 @@ DEFAULT_ENTERPRISE_POLICIES = [
         "condition": "architecture == 'x86_64' AND eligible_graviton == True",
         "action": "generate_terraform_pr",
         "is_enabled": True
+    },
+    {
+        "id": "pol-gpu-unapproved",
+        "name": "Expensive GPU Family Exception Gate",
+        "description": "Blocks or flags GPU/accelerator instances (p5, p4d, p3, g6, g5, g4dn, inf2, trn1) without an active approved exception.",
+        "category": "AI/GPU Governance",
+        "severity": "CRITICAL",
+        "target_env": ["all"],
+        "condition": "is_gpu_instance == True AND has_valid_exception == False",
+        "action": "request_gpu_exception",
+        "is_enabled": True
+    },
+    {
+        "id": "pol-trough-floor-audit",
+        "name": "Trough-Aware Autoscaling Floor Audit",
+        "description": "Flags ASGs/HPAs whose minSize/minReplicas exceed off-peak trough p95 demand.",
+        "category": "Autoscaling Efficiency",
+        "severity": "HIGH",
+        "target_env": ["all"],
+        "condition": "min_capacity > recommended_trough_floor",
+        "action": "lower_min_floor_pr",
+        "is_enabled": True
     }
 ]
 
@@ -187,6 +209,40 @@ class PolicyGuardrailsEngine:
                             "recoverable_savings": sav
                         })
                         policy_savings += sav
+
+            elif pol_id == "pol-gpu-unapproved":
+                try:
+                    from services.gpu_governance import gpu_governance_service
+                except ImportError:
+                    from backend.services.gpu_governance import gpu_governance_service
+                gpu_audit = gpu_governance_service.audit_fleet_gpus(inventory)
+                for gf in gpu_audit.get("findings", []):
+                    if gf.get("status") == "UNGATED_GPU_BREACH":
+                        matched_resources.append({
+                            "resource_id": gf["resource_id"],
+                            "name": gf["resource_id"],
+                            "type": gf.get("instance_type", gf["resource_type"]),
+                            "metric": "Missing GPU Exception Approval",
+                            "monthly_cost": gf["monthly_cost"],
+                            "recoverable_savings": gf["monthly_savings"],
+                        })
+                        policy_savings += gf["monthly_savings"]
+
+            elif pol_id == "pol-trough-floor-audit":
+                try:
+                    from engines.autoscaling_optimizer import AutoscalingOptimizer
+                except ImportError:
+                    from backend.engines.autoscaling_optimizer import AutoscalingOptimizer
+                for af in AutoscalingOptimizer.analyze(inventory):
+                    matched_resources.append({
+                        "resource_id": af["resource_id"],
+                        "name": af["resource_id"],
+                        "type": af["resource_type"],
+                        "metric": af["title"],
+                        "monthly_cost": af.get("current_monthly_cost", af["monthly_savings"]),
+                        "recoverable_savings": af["monthly_savings"],
+                    })
+                    policy_savings += af["monthly_savings"]
 
             policy_savings = round(policy_savings, 2)
             total_recoverable_savings += policy_savings

@@ -1,6 +1,6 @@
 import json
 import os
-import requests
+import httpx
 from datetime import datetime, timezone
 from typing import Dict, List, Any, Optional
 
@@ -231,16 +231,16 @@ When analyzing infrastructure:
                     "model": llm_res.get("model")
                 }
 
-        # 2. Try Local Ollama fallback
+        # 2. Try Local Ollama fallback (httpx timeout)
         try:
-            resp = requests.post(
+            resp = httpx.post(
                 f"{self.ollama_url}/generate",
                 json={
                     "model": self.local_model,
                     "prompt": f"{self.FINOPS_SYSTEM_PROMPT}\n\nContext:\n{context}\n\nUser Question: {query}\n\nFinOps Recommendation:",
                     "stream": False
                 },
-                timeout=3
+                timeout=3.0
             )
             if resp.status_code == 200:
                 answer = resp.json().get("response", "").strip()
@@ -273,3 +273,51 @@ When analyzing infrastructure:
             f"Tip: Use slash commands like `/audit`, `/optimize`, `/forecast`, or `/health` for in-depth insights."
         )
         return {"type": "ai_response", "source": "rule_based_fallback", "response": fallback_reply}
+
+    async def ask_async(self, query: str, tenant_id: str = "org-default") -> Dict[str, Any]:
+        """Async FinOpsAgent entry point routed through the Workload-Aware AI Gateway."""
+        if query.strip().startswith("/"):
+            res = self.handle_slash_command(query)
+            if res:
+                return res
+
+        inv = self._get_current_inventory()
+        health = calculate_finops_health_score(inv)
+        opts = evaluate_inventory_optimizations(inv)
+        total_savings = sum(o["monthly_savings"] for o in opts)
+
+        context = (
+            f"Health Score: {health['overall_health_score']}/100 (Grade: {health['grade']})\n"
+            f"Running Compute Nodes: {len(inv.get('nodes', []))}\n"
+            f"Optimizations: {len(opts)} (${total_savings:.2f}/mo savings)\n"
+        )
+        fallback_reply = (
+            f"Based on current cloud infrastructure analysis:\n"
+            f"• FinOps Health Score: {health['overall_health_score']}/100 (Grade {health['grade']})\n"
+            f"• Potential Monthly Savings: ${total_savings:.2f}/month across {len(opts)} recommendations.\n"
+            f"• Key Recommendation: {opts[0]['title'] if opts else 'Infrastructure is optimal.'}\n\n"
+            f"Tip: Use slash commands like `/audit`, `/optimize`, `/forecast`, or `/health` for in-depth insights."
+        )
+        try:
+            try:
+                from services.ai_gateway import ai_gateway
+            except ImportError:
+                from backend.services.ai_gateway import ai_gateway
+            gw_res = await ai_gateway.complete_async(
+                prompt=f"Context:\n{context}\n\nQuestion: {query}",
+                system_prompt=self.FINOPS_SYSTEM_PROMPT,
+                tenant_id=tenant_id,
+                endpoint="/api/v1/agent/chat",
+                inventory_fingerprint=f"{len(inv.get('nodes', []))}:{round(total_savings, 1)}",
+                deterministic_fallback=fallback_reply,
+            )
+            return {
+                "type": "ai_response",
+                "source": gw_res.get("provider", "ai_gateway"),
+                "model": gw_res.get("model"),
+                "tier": gw_res.get("tier"),
+                "cache_status": gw_res.get("cache_status"),
+                "response": gw_res.get("response", fallback_reply),
+            }
+        except Exception:
+            return self.ask(query)

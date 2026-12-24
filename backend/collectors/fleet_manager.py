@@ -153,7 +153,7 @@ class FleetManager:
                 account_name=acc_name,
                 role_arn=None if is_mgmt else f"arn:aws:iam::{acc_id}:role/{role_name}",
                 external_id=external_id if not is_mgmt else None,
-                region=management_session.region_name or "us-east-1",
+                region=(getattr(management_session, "region_name", None) or "us-east-1"),
                 is_management_account=is_mgmt
             )
             self.register_account(cfg)

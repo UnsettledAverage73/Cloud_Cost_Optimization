@@ -1,7 +1,6 @@
 import sys
 from pathlib import Path
 
-# Ensure both backend directory and repo root directory are in sys.path
 _current_dir = Path(__file__).resolve().parent.parent
 _repo_dir = _current_dir.parent
 for _p in [str(_current_dir), str(_repo_dir)]:
@@ -9,34 +8,65 @@ for _p in [str(_current_dir), str(_repo_dir)]:
         sys.path.insert(0, _p)
 
 import logging
-import uuid
 from datetime import datetime, timezone, timedelta
-from sqlalchemy import text
+from sqlalchemy import text, inspect
+
 try:
     from database.connection import sync_engine, SyncSessionLocal
     from database.models import (
         Base, Organization, ConnectedAWSAccount, CloudResource,
         ResourceTelemetry, DailySpendRecord, OptimizationFinding, RemediationAuditLedger,
-        Schedule, ScheduledJob
+        Schedule, ScheduledJob, HolidayCalendar, EnvironmentSchedulePolicy,
+        ScheduleOverride, ScheduleWaveExecution, AIUsageLedger, GPUException,
+        SLAWatchRecord, GitOpsPullRequestRecord, APIKeyRecord
     )
 except ImportError:
     from backend.database.connection import sync_engine, SyncSessionLocal
     from backend.database.models import (
         Base, Organization, ConnectedAWSAccount, CloudResource,
         ResourceTelemetry, DailySpendRecord, OptimizationFinding, RemediationAuditLedger,
-        Schedule, ScheduledJob
+        Schedule, ScheduledJob, HolidayCalendar, EnvironmentSchedulePolicy,
+        ScheduleOverride, ScheduleWaveExecution, AIUsageLedger, GPUException,
+        SLAWatchRecord, GitOpsPullRequestRecord, APIKeyRecord
     )
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("cloudpulse.init_db")
 
+
+def _ensure_sqlite_or_pg_columns():
+    """Safely adds newly introduced columns to existing resource_telemetry tables."""
+    try:
+        insp = inspect(sync_engine)
+        if "resource_telemetry" not in insp.get_table_names():
+            return
+        existing = {c["name"] for c in insp.get_columns("resource_telemetry")}
+        additions = {
+            "val_p50": "FLOAT",
+            "val_p99": "FLOAT",
+            "sample_count": "INTEGER",
+            "window_days": "INTEGER",
+        }
+        with sync_engine.begin() as conn:
+            for col_name, col_type in additions.items():
+                if col_name not in existing:
+                    conn.execute(text(f"ALTER TABLE resource_telemetry ADD COLUMN {col_name} {col_type}"))
+    except Exception as exc:
+        logger.debug(f"Schema additive column check notice: {exc}")
+
+
 def initialize_database():
-    """Initializes tables and configures TimescaleDB hypertables."""
-    logger.info("Connecting to database and creating relational tables...")
+    """Initializes relational tables on PostgreSQL/TimescaleDB or SQLite fallback."""
+    dialect_name = sync_engine.dialect.name
+    logger.info(f"Initializing database schema on dialect='{dialect_name}'...")
     Base.metadata.create_all(bind=sync_engine)
+    _ensure_sqlite_or_pg_columns()
+
+    if dialect_name != "postgresql":
+        logger.info("SQLite operational fallback schema initialized successfully.")
+        return
 
     with sync_engine.connect() as conn:
-        # Check TimescaleDB extension
         has_timescale = False
         try:
             ext_check = conn.execute(
@@ -48,51 +78,41 @@ def initialize_database():
                 conn.commit()
             has_timescale = True
         except Exception as e:
-            logger.warning(f"TimescaleDB extension not installed on this PostgreSQL instance (running in standard PostgreSQL mode): {e}")
+            conn.rollback()
+            logger.warning(f"TimescaleDB extension not installed on this PostgreSQL instance: {e}")
 
         if has_timescale:
-            # Convert resource_telemetry to hypertable
-            try:
-                conn.execute(text(
-                    "SELECT create_hypertable('resource_telemetry', 'time', "
-                    "chunk_time_interval => INTERVAL '7 days', if_not_exists => TRUE);"
-                ))
-                conn.commit()
-                logger.info("Configured 'resource_telemetry' as TimescaleDB hypertable.")
-            except Exception as e:
-                logger.warning(f"Note on resource_telemetry hypertable: {e}")
-
-            # Convert daily_spend_records to hypertable
-            try:
-                conn.execute(text(
-                    "SELECT create_hypertable('daily_spend_records', 'time', "
-                    "chunk_time_interval => INTERVAL '30 days', if_not_exists => TRUE);"
-                ))
-                conn.commit()
-                logger.info("Configured 'daily_spend_records' as TimescaleDB hypertable.")
-            except Exception as e:
-                logger.warning(f"Note on daily_spend_records hypertable: {e}")
+            for table, interval in (
+                ("resource_telemetry", "7 days"),
+                ("daily_spend_records", "30 days"),
+            ):
+                try:
+                    conn.execute(text(
+                        f"SELECT create_hypertable('{table}', 'time', "
+                        f"chunk_time_interval => INTERVAL '{interval}', if_not_exists => TRUE);"
+                    ))
+                    conn.commit()
+                    logger.info(f"Configured '{table}' as TimescaleDB hypertable.")
+                except Exception as e:
+                    conn.rollback()
+                    logger.warning(f"Note on {table} hypertable: {e}")
         else:
             logger.info("Standard PostgreSQL tables created with composite indexes.")
 
     logger.info("Database schema & hypertables successfully initialized.")
 
+
 def seed_demo_data():
     """Seeds initial demo organization, account, resources, spend records, and telemetry."""
     session = SyncSessionLocal()
     try:
-        # Check if organization exists
         org = session.query(Organization).first()
         if not org:
-            org = Organization(
-                name="Acme Corp Global",
-                plan_tier="enterprise"
-            )
+            org = Organization(name="Acme Corp Global", plan_tier="enterprise")
             session.add(org)
             session.flush()
             logger.info(f"Created demo organization: {org.name} ({org.id})")
 
-        # Check if connected account exists
         account = session.query(ConnectedAWSAccount).filter_by(organization_id=org.id).first()
         if not account:
             account = ConnectedAWSAccount(
@@ -103,16 +123,14 @@ def seed_demo_data():
                 external_id="cp-sec-9a8b7c6d5e4f3a2b",
                 auth_method="assume_role",
                 regions=["us-east-1", "us-west-2", "eu-west-1"],
-                status="active"
+                status="active",
             )
             session.add(account)
             session.flush()
-            logger.info(f"Created demo account: {account.account_name} ({account.id})")
 
-        # Check if resources exist
         res_count = session.query(CloudResource).filter_by(account_id=account.id).count()
         if res_count == 0:
-            demo_resources = [
+            session.add_all([
                 CloudResource(
                     account_id=account.id,
                     resource_id="i-036358db85d245e3a",
@@ -123,7 +141,7 @@ def seed_demo_data():
                     state="running",
                     monthly_cost=12.40,
                     tags={"Environment": "production", "Owner": "platform-team", "Project": "core-api"},
-                    configuration={"instance_type": "t3.micro", "vcpu": 2, "memory_gb": 1.0, "architecture": "x86_64"}
+                    configuration={"instance_type": "t3.micro", "vcpu": 2, "memory_gb": 1.0, "architecture": "x86_64"},
                 ),
                 CloudResource(
                     account_id=account.id,
@@ -135,7 +153,7 @@ def seed_demo_data():
                     state="running",
                     monthly_cost=277.40,
                     tags={"Environment": "dev", "Owner": "ai-team"},
-                    configuration={"instance_type": "m5.2xlarge", "vcpu": 8, "memory_gb": 32.0, "architecture": "x86_64"}
+                    configuration={"instance_type": "m5.2xlarge", "vcpu": 8, "memory_gb": 32.0, "architecture": "x86_64"},
                 ),
                 CloudResource(
                     account_id=account.id,
@@ -148,7 +166,7 @@ def seed_demo_data():
                     monthly_cost=10.00,
                     tags={"Environment": "staging"},
                     configuration={"size_gb": 100, "volume_type": "gp2", "iops": 300},
-                    is_orphaned=True
+                    is_orphaned=True,
                 ),
                 CloudResource(
                     account_id=account.id,
@@ -161,7 +179,7 @@ def seed_demo_data():
                     monthly_cost=3.60,
                     tags={},
                     configuration={"public_ip": "54.210.12.3"},
-                    is_orphaned=True
+                    is_orphaned=True,
                 ),
                 CloudResource(
                     account_id=account.id,
@@ -173,18 +191,14 @@ def seed_demo_data():
                     state="available",
                     monthly_cost=350.40,
                     tags={"Environment": "dev", "Team": "data"},
-                    configuration={"multi_az": True, "engine": "postgres", "allocated_storage": 250}
-                )
-            ]
-            session.add_all(demo_resources)
+                    configuration={"multi_az": True, "engine": "postgres", "allocated_storage": 250},
+                ),
+            ])
             session.flush()
-            logger.info("Added demo cloud resources.")
 
-        # Seed Daily Spend (FOCUS 1.0 Aligned)
         spend_count = session.query(DailySpendRecord).filter_by(account_id=account.id).count()
         if spend_count == 0:
             now = datetime.now(timezone.utc)
-            spend_records = []
             services_data = [
                 ("AmazonEC2", 18.50, 15.20),
                 ("AmazonRDS", 14.80, 12.10),
@@ -192,68 +206,62 @@ def seed_demo_data():
                 ("AmazonVPC", 3.10, 3.10),
                 ("CloudWatch", 1.80, 1.80),
             ]
-            # Seed past 14 days of spend
+            spend_records = []
             for day_offset in range(14, -1, -1):
                 day_time = (now - timedelta(days=day_offset)).replace(hour=0, minute=0, second=0, microsecond=0)
-                # Introduce a realistic spike 3 days ago for EC2 to test anomaly detection
                 multiplier = 2.8 if day_offset == 3 else (1.0 + (14 - day_offset) * 0.02)
                 for svc, billed, effective in services_data:
                     billed_day = billed * (multiplier if svc == "AmazonEC2" else 1.0)
-                    spend_records.append(
-                        DailySpendRecord(
-                            time=day_time,
-                            account_id=account.id,
-                            service_name=svc,
-                            charge_category="Usage",
-                            region="us-east-1",
-                            billed_cost=round(billed_day, 4),
-                            effective_cost=round(effective * multiplier if svc == "AmazonEC2" else effective, 4)
-                        )
-                    )
+                    spend_records.append(DailySpendRecord(
+                        time=day_time,
+                        account_id=account.id,
+                        service_name=svc,
+                        charge_category="Usage",
+                        region="us-east-1",
+                        billed_cost=round(billed_day, 4),
+                        effective_cost=round(effective * multiplier if svc == "AmazonEC2" else effective, 4),
+                    ))
             session.add_all(spend_records)
             session.flush()
-            logger.info(f"Seeded {len(spend_records)} FOCUS daily spend records.")
 
-        # Seed High-Frequency Telemetry
         telemetry_count = session.query(ResourceTelemetry).filter_by(account_id=account.id).count()
         if telemetry_count == 0:
             now = datetime.now(timezone.utc)
             telemetry_records = []
-            # Seed 24 hours of hourly metrics for the instances
             for hour_offset in range(24, -1, -1):
                 metric_time = now - timedelta(hours=hour_offset)
-                # api-gateway-prod has moderate CPU
-                telemetry_records.append(
-                    ResourceTelemetry(
-                        time=metric_time,
-                        resource_id="i-036358db85d245e3a",
-                        account_id=account.id,
-                        metric_name="CPUUtilization",
-                        val_avg=14.5,
-                        val_max=28.2,
-                        val_p95=22.0
-                    )
-                )
-                # ml-training-worker is idle (<2% CPU)
-                telemetry_records.append(
-                    ResourceTelemetry(
-                        time=metric_time,
-                        resource_id="i-09f81a2b3c4d5e6f7",
-                        account_id=account.id,
-                        metric_name="CPUUtilization",
-                        val_avg=1.8,
-                        val_max=3.2,
-                        val_p95=2.4
-                    )
-                )
+                telemetry_records.append(ResourceTelemetry(
+                    time=metric_time,
+                    resource_id="i-036358db85d245e3a",
+                    account_id=account.id,
+                    metric_name="CPUUtilization",
+                    val_avg=14.5,
+                    val_max=28.2,
+                    val_p50=13.0,
+                    val_p95=22.0,
+                    val_p99=26.5,
+                    sample_count=12,
+                    window_days=1,
+                ))
+                telemetry_records.append(ResourceTelemetry(
+                    time=metric_time,
+                    resource_id="i-09f81a2b3c4d5e6f7",
+                    account_id=account.id,
+                    metric_name="CPUUtilization",
+                    val_avg=1.8,
+                    val_max=3.2,
+                    val_p50=1.6,
+                    val_p95=2.4,
+                    val_p99=3.0,
+                    sample_count=12,
+                    window_days=1,
+                ))
             session.add_all(telemetry_records)
             session.flush()
-            logger.info(f"Seeded {len(telemetry_records)} TimescaleDB telemetry points.")
 
-        # Seed Findings
         finding_count = session.query(OptimizationFinding).filter_by(account_id=account.id).count()
         if finding_count == 0:
-            demo_findings = [
+            session.add_all([
                 OptimizationFinding(
                     id="find-idle-ec2-m5",
                     organization_id=org.id,
@@ -266,7 +274,6 @@ def seed_demo_data():
                     effort="Quick Win",
                     action_type="downsize_ec2",
                     status="open",
-                    iac_pr_url=None
                 ),
                 OptimizationFinding(
                     id="find-orphan-vol-099",
@@ -280,7 +287,6 @@ def seed_demo_data():
                     effort="Quick Win",
                     action_type="delete_orphaned_volume",
                     status="open",
-                    iac_pr_url=None
                 ),
                 OptimizationFinding(
                     id="find-unattached-eip",
@@ -294,7 +300,6 @@ def seed_demo_data():
                     effort="Quick Win",
                     action_type="release_elastic_ip",
                     status="open",
-                    iac_pr_url=None
                 ),
                 OptimizationFinding(
                     id="find-rds-multi-az-dev",
@@ -308,12 +313,9 @@ def seed_demo_data():
                     effort="Architectural",
                     action_type="rds_single_az",
                     status="open",
-                    iac_pr_url=None
-                )
-            ]
-            session.add_all(demo_findings)
+                ),
+            ])
             session.flush()
-            logger.info("Added demo optimization findings.")
 
         session.commit()
         logger.info("Seed data committed successfully!")
@@ -323,6 +325,7 @@ def seed_demo_data():
         raise
     finally:
         session.close()
+
 
 if __name__ == "__main__":
     initialize_database()

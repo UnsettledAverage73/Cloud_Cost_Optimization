@@ -122,6 +122,62 @@ VECTOR_POLICIES_INDEXED = Gauge(
     "Count of Well-Architected and FinOps policies active in semantic vector store"
 )
 
+AI_GATEWAY_REQUESTS_TOTAL = Counter(
+    "cloudpulse_ai_gateway_requests_total",
+    "Total AI Gateway requests by task tier, model, and cache status",
+    ["tier", "model", "cache_status"]
+)
+
+AI_GATEWAY_TOKENS_TOTAL = Counter(
+    "cloudpulse_ai_gateway_tokens_total",
+    "Total LLM tokens consumed through AI Gateway",
+    ["direction", "model"]
+)
+
+AI_GATEWAY_ESTIMATED_COST_USD = Counter(
+    "cloudpulse_ai_gateway_estimated_cost_usd_total",
+    "Cumulative estimated AI inference spend in USD",
+    ["tier", "model"]
+)
+
+GPU_EXCEPTIONS_ACTIVE = Gauge(
+    "cloudpulse_gpu_exceptions_active",
+    "Count of GPU exceptions by approval status",
+    ["status"]
+)
+
+SCHEDULE_WAVES_EXECUTED_TOTAL = Counter(
+    "cloudpulse_schedule_waves_executed_total",
+    "Total environment schedule waves executed",
+    ["direction", "status"]
+)
+
+AUTOSCALING_FLOOR_SAVINGS_USD = Gauge(
+    "cloudpulse_autoscaling_floor_savings_usd",
+    "Identified monthly savings from trough-aware floor rightsizing and scale-to-zero"
+)
+
+
+def record_ai_gateway_metric(
+    tier: str,
+    model: str,
+    cache_status: str,
+    prompt_tokens: int = 0,
+    completion_tokens: int = 0,
+    estimated_cost_usd: float = 0.0,
+):
+    AI_GATEWAY_REQUESTS_TOTAL.labels(tier=tier, model=model, cache_status=cache_status).inc()
+    if prompt_tokens:
+        AI_GATEWAY_TOKENS_TOTAL.labels(direction="prompt", model=model).inc(prompt_tokens)
+    if completion_tokens:
+        AI_GATEWAY_TOKENS_TOTAL.labels(direction="completion", model=model).inc(completion_tokens)
+    if estimated_cost_usd > 0:
+        AI_GATEWAY_ESTIMATED_COST_USD.labels(tier=tier, model=model).inc(estimated_cost_usd)
+
+
+def record_schedule_wave_metric(direction: str, status: str):
+    SCHEDULE_WAVES_EXECUTED_TOTAL.labels(direction=direction, status=status).inc()
+
 
 def get_prometheus_metrics() -> bytes:
     """Serializes all registered metrics into Prometheus exposition text format."""

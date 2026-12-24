@@ -81,10 +81,59 @@ resources:
 
 autoscaling:
   enabled: true
+  # Parameterize by environment: non-prod=0/1 (with KEDA), prod=2
+  profile: "production"
   minReplicas: 2
   maxReplicas: 6
   targetCPUUtilizationPercentage: 75
   targetMemoryUtilizationPercentage: 80
+  profiles:
+    nonprod:
+      minReplicas: 1
+      maxReplicas: 3
+    production:
+      minReplicas: 2
+      maxReplicas: 10
+
+worker:
+  enabled: true
+  replicaCount: 1
+  command: ["python", "worker.py"]
+  resources:
+    requests:
+      cpu: 150m
+      memory: 256Mi
+    limits:
+      cpu: 500m
+      memory: 1Gi
+
+pdb:
+  enabled: true
+  minAvailable: 1
+
+keda:
+  enabled: false
+  minReplicaCount: 0
+  maxReplicaCount: 10
+  cooldownPeriod: 300
+
+karpenter:
+  enabled: false
+  consolidationPolicy: "WhenEmptyOrUnderutilized"
+  consolidateAfter: "30s"
+
+auth:
+  mode: "strict"
+  allowDemoApiKeys: false
+  oidcJwksUrl: ""
+  oidcIssuer: ""
+  oidcAudience: ""
+
+governance:
+  enableLiveScheduling: false
+  gpuEnforcementMode: "audit_only"
+  aiDailyBudgetUsd: 25.0
+  aiSemanticCacheThreshold: 0.92
 
 nodeSelector: {}
 tolerations: []
@@ -110,6 +159,15 @@ env:
   LOG_LEVEL: "INFO"
   FOCUS_LAKEHOUSE_ENGINE: "duckdb"
   AUTONOMOUS_MODE: "autopilot"
+  CLOUDPULSE_AUTH_MODE: "strict"
+  CLOUDPULSE_ALLOW_DEMO_KEYS: "false"
+  REQUIRE_POSTGRES: "true"
+  ENABLE_IN_PROCESS_WORKER: "false"
+  ENABLE_LIVE_SCHEDULING: "false"
+  GPU_ENFORCEMENT_MODE: "audit_only"
+  AI_DAILY_BUDGET_USD: "25.0"
+  AI_SEMANTIC_CACHE_THRESHOLD: "0.92"
   OPENCOST_API_URL: "http://opencost.opencost.svc.cluster.local:9003"
+  PROMETHEUS_URL: "http://prometheus.monitoring.svc.cluster.local:9090"
   SLACK_WEBHOOK_URL: ""
   TEAMS_WEBHOOK_URL: ""

@@ -6,15 +6,16 @@ from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 try:
-    from database.connection import SyncSessionLocal, ping_database
+    from database.connection import SyncSessionLocal, ping_database, is_operational_db_available
     from database.models import Schedule, ScheduledJob
 except Exception:
     try:
-        from backend.database.connection import SyncSessionLocal, ping_database
+        from backend.database.connection import SyncSessionLocal, ping_database, is_operational_db_available
         from backend.database.models import Schedule, ScheduledJob
     except Exception:
         SyncSessionLocal = None
-        ping_database = lambda: False
+        ping_database = lambda: {"status": "disconnected"}
+        is_operational_db_available = lambda: False
         Schedule = None
         ScheduledJob = None
 
@@ -53,7 +54,7 @@ class SchedulerEngine:
     def list_schedules(self) -> List[Dict[str, Any]]:
         """Lists all configured schedules from PostgreSQL or in-memory fallback."""
         try:
-            if ping_database():
+            if is_operational_db_available() and SyncSessionLocal and Schedule:
                 with SyncSessionLocal() as session:
                     db_scheds = session.query(Schedule).all()
                     if db_scheds:
@@ -93,7 +94,7 @@ class SchedulerEngine:
 
         # Save to DB if online
         try:
-            if ping_database():
+            if is_operational_db_available() and SyncSessionLocal and Schedule:
                 with SyncSessionLocal() as session:
                     existing = session.query(Schedule).filter(Schedule.id == uuid.UUID(sched_id)).first() if "sched-" not in sched_id else None
                     if not existing:
@@ -130,7 +131,7 @@ class SchedulerEngine:
         """Deletes a schedule."""
         removed = False
         try:
-            if ping_database():
+            if is_operational_db_available() and SyncSessionLocal and Schedule:
                 with SyncSessionLocal() as session:
                     session.query(Schedule).filter(Schedule.id == uuid.UUID(schedule_id)).delete()
                     session.commit()
@@ -147,9 +148,10 @@ class SchedulerEngine:
     # Jobs Management & Audit
     # -------------------------------------------------------------
     def list_jobs(self, limit: int = 50) -> List[Dict[str, Any]]:
-        """Retrieves list of scheduled execution jobs (realtime only, excludes mock demo instance)."""
+        """Retrieves list of scheduled execution jobs (merges DB + in-memory non-UUID/test jobs)."""
+        by_id: Dict[str, Dict[str, Any]] = {}
         try:
-            if ping_database():
+            if is_operational_db_available() and SyncSessionLocal and ScheduledJob:
                 with SyncSessionLocal() as session:
                     db_jobs = (
                         session.query(ScheduledJob)
@@ -158,21 +160,24 @@ class SchedulerEngine:
                         .limit(limit)
                         .all()
                     )
-                    if db_jobs:
-                        return [j.to_dict() for j in db_jobs]
+                    for j in db_jobs:
+                        d = j.to_dict()
+                        by_id[str(d.get("id"))] = d
         except Exception as e:
             logger.debug(f"DB read jobs fallback to memory: {e}")
 
-        clean_mem = [
-            j for j in self._memory_jobs
-            if j.get("instance_id") != "i-0a1b2c3d4e5f60718"
-        ]
-        sorted_mem = sorted(
-            clean_mem,
-            key=lambda x: x.get("scheduled_at", ""),
-            reverse=True
+        for j in self._memory_jobs:
+            if j.get("instance_id") != "i-0a1b2c3d4e5f60718":
+                jid = str(j.get("id"))
+                if jid not in by_id:
+                    by_id[jid] = j
+
+        sorted_all = sorted(
+            by_id.values(),
+            key=lambda x: x.get("scheduled_at", "") or x.get("created_at", ""),
+            reverse=True,
         )
-        return sorted_mem[:limit]
+        return sorted_all[:limit]
 
     def _record_job(self, job_dict: Dict[str, Any]):
         """Persists a job to memory and DB."""
@@ -188,7 +193,7 @@ class SchedulerEngine:
 
         # Persist to DB if possible
         try:
-            if ping_database():
+            if is_operational_db_available() and SyncSessionLocal and ScheduledJob:
                 with SyncSessionLocal() as session:
                     job_uuid = uuid.UUID(job_dict["id"]) if isinstance(job_dict["id"], str) and len(job_dict["id"]) == 36 else uuid.uuid4()
                     db_job = session.query(ScheduledJob).filter(ScheduledJob.id == job_uuid).first()
@@ -457,7 +462,7 @@ class SchedulerEngine:
                 break
 
         # Check DB if not found in memory
-        if not target_job and ping_database():
+        if not target_job and is_operational_db_available() and SyncSessionLocal and ScheduledJob:
             try:
                 with SyncSessionLocal() as session:
                     job_uuid = uuid.UUID(job_id) if isinstance(job_id, str) and len(job_id) == 36 else None
@@ -524,12 +529,23 @@ class SchedulerEngine:
         2. Scans for 2-hour idle instances and triggers 10-minute grace period warnings.
         3. Checks pending and expired NOTIFYING jobs for automatic execution.
         """
-        # 1. Wall-clock scheduled evaluations
+        # 1. Wall-clock scheduled evaluations (prioritise PREWARM & START ahead of STOP)
         new_jobs = self.evaluate_schedules()
+        new_jobs.sort(key=lambda j: 0 if j.get("action") in ("PREWARM", "START") else 1)
         for job in new_jobs:
             self._record_job(job)
             if job["status"] == "PENDING":
                 await self.process_job(job, session=session, dry_run=dry_run)
+
+        # 1B. Sweep expired on-demand wake-up TTL leases (auto-shutdown timer)
+        try:
+            try:
+                from services.auto_turnon_automation import auto_turnon_automation
+            except ImportError:
+                from backend.services.auto_turnon_automation import auto_turnon_automation
+            auto_turnon_automation.sweep_expired_wakeups(session=session, dry_run=dry_run)
+        except Exception as wake_err:
+            logger.debug(f"On-demand wake-up TTL sweep note: {wake_err}")
 
         # 2. Automated Idle Detection & 10-minute Grace Period trigger
         try:
@@ -561,13 +577,42 @@ class SchedulerEngine:
                         logger.debug(f"Grace expiry check note: {parse_err}")
 
 
-    async def _worker_loop(self):
-        logger.info("OptiScale Scheduling background loop started.")
-        while self._is_running:
+        # 4. Evaluate tag/environment-scoped multi-resource policies (VMs, RDS/Aurora, ASGs, ECS, K8s)
+        try:
             try:
-                await self.run_scheduler_tick(dry_run=False)
-            except Exception as e:
-                logger.error(f"Error in scheduler tick: {e}")
+                from services.environment_scheduler import environment_scheduler
+                from services.opencost_engine import opencost_engine
+                from core.state import resolve_active_inventory
+            except ImportError:
+                from backend.services.environment_scheduler import environment_scheduler
+                from backend.services.opencost_engine import opencost_engine
+                from backend.core.state import resolve_active_inventory
+            inv = resolve_active_inventory()
+            k8s_wks = getattr(opencost_engine, "workloads", []) if opencost_engine else []
+            await environment_scheduler.evaluate_policies(
+                inventory=inv,
+                k8s_workloads=k8s_wks,
+                session=session,
+                dry_run=dry_run,
+            )
+        except Exception as env_err:
+            logger.debug(f"Environment policy eval note: {env_err}")
+
+    async def _worker_loop(self):
+        import os
+        dry_run = os.getenv("ENABLE_LIVE_SCHEDULING", "false").lower() not in ("true", "1", "yes")
+        logger.info(f"OptiScale Scheduling background loop started (dry_run={dry_run}).")
+        try:
+            from core.distributed import distributed_coordinator
+        except ImportError:
+            from backend.core.distributed import distributed_coordinator
+        while self._is_running:
+            with distributed_coordinator.leader_lock("cloudpulse_scheduler_tick", ttl_seconds=55) as is_leader:
+                if is_leader:
+                    try:
+                        await self.run_scheduler_tick(dry_run=dry_run)
+                    except Exception as e:
+                        logger.error(f"Error in scheduler tick: {e}")
             await asyncio.sleep(60)
 
     def start_worker(self):

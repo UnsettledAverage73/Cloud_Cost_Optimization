@@ -34,7 +34,20 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
   ])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
+  const [routingMetrics, setRoutingMetrics] = useState<any>(null)
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
+
+  const fetchRoutingMetrics = () => {
+    fetch(apiUrl('/api/v2/ai/routing-metrics'))
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => { if (d) setRoutingMetrics(d) })
+      .catch(() => {})
+  }
+
+  useEffect(() => {
+    fetchRoutingMetrics()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -78,6 +91,7 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
       ])
     } finally {
       setLoading(false)
+      fetchRoutingMetrics()
     }
   }
 
@@ -138,6 +152,39 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
           </Badge>
         </div>
       </div>
+
+      {routingMetrics && (
+        <div className="mb-4 grid grid-cols-2 sm:grid-cols-5 gap-2 rounded-xl border border-border bg-muted/30 p-3 text-xs">
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground">AI Gateway Requests</div>
+            <div className="font-mono font-semibold text-foreground">{routingMetrics.total_requests ?? 0}</div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Tier Mix (0/1/2/3)</div>
+            <div className="font-mono font-semibold text-foreground">
+              {routingMetrics.tier0_zero_llm ?? 0}/{routingMetrics.tier1_fast ?? 0}/{routingMetrics.tier2_standard ?? 0}/{routingMetrics.tier3_frontier ?? 0}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Cache & Dedup Hit Rate</div>
+            <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+              {Number(routingMetrics.cache_and_dedup_hit_rate_pct ?? 0).toFixed(1)}%
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Est. Routing Savings</div>
+            <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+              ${Number(routingMetrics.estimated_savings_usd ?? 0).toFixed(4)}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Daily Budget Cap</div>
+            <div className="font-mono font-semibold text-foreground">
+              ${Number(routingMetrics.daily_budget_usd ?? 25).toFixed(2)}
+            </div>
+          </div>
+        </div>
+      )}
 
       <div className="mb-4 flex flex-wrap gap-2">
         {chips.map((chip, i) => (

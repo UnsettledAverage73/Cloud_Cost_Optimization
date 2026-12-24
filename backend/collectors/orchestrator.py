@@ -16,6 +16,8 @@ try:
     from collectors.freetier_collector import FreeTierCollector
     from collectors.universal_inventory_collector import UniversalInventoryCollector
     from collectors.instance_categorizer import summarize_categorized_nodes
+    from collectors.compute_optimizer_collector import ComputeOptimizerCollector
+    from collectors.autoscaling_collector import AutoscalingCollector
 except ImportError:
     from backend.collectors.ec2_collector import EC2Collector
     from backend.collectors.ebs_collector import EBSCollector
@@ -27,6 +29,8 @@ except ImportError:
     from backend.collectors.freetier_collector import FreeTierCollector
     from backend.collectors.universal_inventory_collector import UniversalInventoryCollector
     from backend.collectors.instance_categorizer import summarize_categorized_nodes
+    from backend.collectors.compute_optimizer_collector import ComputeOptimizerCollector
+    from backend.collectors.autoscaling_collector import AutoscalingCollector
 
 logger = logging.getLogger("finops.orchestrator")
 
@@ -72,6 +76,8 @@ class AWSDataIngestionOrchestrator:
             self.region,
             include_all_regions=include_all_regions,
         )
+        self.compute_optimizer = ComputeOptimizerCollector(session, self.region)
+        self.autoscaling = AutoscalingCollector(session, self.region)
 
     def _collect_regional_services(self, reg: str) -> Dict[str, Any]:
         """
@@ -227,6 +233,18 @@ class AWSDataIngestionOrchestrator:
         route53_zones = ui_data.get("route53_zones", [])
         service_errors.extend(ui_data.get("service_errors", []))
 
+        # 4B. Collect AWS Compute Optimizer & Autoscaling floors (graceful fallback)
+        try:
+            co_data = self.compute_optimizer.collect()
+        except Exception as exc:
+            logger.debug(f"Compute Optimizer collection skipped: {exc}")
+            co_data = {"enrollment_status": "Unavailable", "ec2_recommendations": {}}
+        try:
+            as_data = self.autoscaling.collect()
+        except Exception as exc:
+            logger.debug(f"Autoscaling collection skipped: {exc}")
+            as_data = {"autoscaling_groups": [], "ecs_services": [], "eks_nodegroups": [], "k8s_hpas": []}
+
         # 5. Cost Safety: Cost Explorer costs $0.01/request; skip unless opted in
         run_cost_explorer = bool(self.enable_cost_explorer or not self.free_tier_safe_mode)
         if run_cost_explorer:
@@ -304,6 +322,11 @@ class AWSDataIngestionOrchestrator:
             "ecs_clusters": ecs_clusters,
             "cloudfront_distributions": cloudfront_distributions,
             "route53_zones": route53_zones,
+            "compute_optimizer": co_data,
+            "autoscaling_groups": as_data.get("autoscaling_groups", []),
+            "ecs_services": as_data.get("ecs_services", []),
+            "eks_nodegroups": as_data.get("eks_nodegroups", []),
+            "k8s_hpas": as_data.get("k8s_hpas", []),
             "scanned_regions": scanned_regions,
             "service_errors": service_errors,
             "summary": {
@@ -332,6 +355,9 @@ class AWSDataIngestionOrchestrator:
                 "free_tier_near_limit": sum(1 for u in free_tier_usage if u.get("utilization_pct", 0.0) >= 80.0),
                 "free_tier_exceeded": sum(1 for u in free_tier_usage if u.get("utilization_pct", 0.0) >= 100.0),
                 "total_budgets": len(budgets),
+                "total_asgs": len(as_data.get("autoscaling_groups", [])),
+                "total_ecs_services": len(as_data.get("ecs_services", [])),
+                "total_eks_nodegroups": len(as_data.get("eks_nodegroups", [])),
                 "tagging_coverage_pct": instance_categorization.get("tagging_coverage_pct", 0.0),
                 "service_errors_count": len(service_errors),
             },

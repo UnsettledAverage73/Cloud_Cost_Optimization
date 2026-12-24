@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Optional, Dict, Any, List
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
-from fastapi import FastAPI, APIRouter, HTTPException, status
+from fastapi import FastAPI, APIRouter, HTTPException, status, Depends
 from fastapi.middleware.cors import CORSMiddleware
 
 _backend_dir = Path(__file__).resolve().parent.parent
@@ -43,6 +43,7 @@ try:
     )
     from database.connection import SyncSessionLocal
     from database.models import ConnectedAWSAccount
+    from services.rbac_middleware import FinOpsPermission, require_permission
 except ImportError:
     from backend.microservices.shared_state import (
         _db, _connection_state, _activate_connected_account,
@@ -66,6 +67,7 @@ except ImportError:
     )
     from backend.database.connection import SyncSessionLocal
     from backend.database.models import ConnectedAWSAccount
+    from backend.services.rbac_middleware import FinOpsPermission, require_permission
 
 router = APIRouter(tags=["Fleet & Multi-Cloud Ingestion Microservice"])
 
@@ -366,7 +368,10 @@ async def sso_connect(payload: SSOConnectRequest):
 
 @router.post("/api/accounts/connect")
 @router.post("/api/v1/connect-cloud", status_code=status.HTTP_200_OK)
-async def connect_cloud_credentials(credentials: CloudConnectRequest):
+async def connect_cloud_credentials(
+    credentials: CloudConnectRequest,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_ACCOUNTS)),
+):
     if (credentials.provider or "").strip().upper() != "AWS":
         _save_active_credentials(credentials)
         return {
@@ -423,7 +428,10 @@ async def get_cloudformation_template(
 
 
 @router.post("/api/v2/onboarding/accounts")
-async def onboard_account(payload: dict):
+async def onboard_account(
+    payload: dict,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_ACCOUNTS)),
+):
     role_arn = payload.get("role_arn")
     external_id = payload.get("external_id")
     account_name = payload.get("account_name", "AWS Account")
@@ -480,7 +488,10 @@ async def get_fleet_accounts():
 
 
 @router.post("/api/v2/fleet/accounts")
-async def register_fleet_account(payload: dict):
+async def register_fleet_account(
+    payload: dict,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_ACCOUNTS)),
+):
     acc_id = payload.get("account_id")
     if not acc_id:
         raise HTTPException(status_code=400, detail="account_id is required")
@@ -500,7 +511,10 @@ async def register_fleet_account(payload: dict):
 
 
 @router.post("/api/v2/fleet/discover")
-async def discover_fleet_accounts(payload: Optional[dict] = None):
+async def discover_fleet_accounts(
+    payload: Optional[dict] = None,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_ACCOUNTS)),
+):
     payload = payload or {}
     role_name = payload.get("role_name", "CloudPulseReadOnlyRole")
     external_id = payload.get("external_id", "CloudPulseEnterpriseSecurityId")

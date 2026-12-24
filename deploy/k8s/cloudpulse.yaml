@@ -13,6 +13,14 @@ data:
   PORT: "8000"
   FOCUS_VERSION: "1.0"
   ENABLE_SEMANTIC_RAG: "true"
+  CLOUDPULSE_AUTH_MODE: "strict"
+  CLOUDPULSE_ALLOW_DEMO_KEYS: "false"
+  REQUIRE_POSTGRES: "true"
+  ENABLE_IN_PROCESS_WORKER: "false"
+  ENABLE_LIVE_SCHEDULING: "false"
+  GPU_ENFORCEMENT_MODE: "audit_only"
+  AI_DAILY_BUDGET_USD: "25.0"
+  AI_SEMANTIC_CACHE_THRESHOLD: "0.92"
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -35,6 +43,13 @@ spec:
       labels:
         app: cloudpulse-backend
     spec:
+      topologySpreadConstraints:
+      - maxSkew: 1
+        topologyKey: topology.kubernetes.io/zone
+        whenUnsatisfiable: ScheduleAnyway
+        labelSelector:
+          matchLabels:
+            app: cloudpulse-backend
       containers:
       - name: backend
         image: cloudpulse/backend:latest
@@ -46,6 +61,9 @@ spec:
         envFrom:
         - configMapRef:
             name: cloudpulse-config
+        - secretRef:
+            name: cloudpulse-secrets
+            optional: true
         resources:
           requests:
             cpu: "250m"
@@ -69,6 +87,55 @@ spec:
           periodSeconds: 5
           timeoutSeconds: 3
           failureThreshold: 2
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: cloudpulse-worker
+  namespace: cloudpulse
+  labels:
+    app: cloudpulse-worker
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: cloudpulse-worker
+  template:
+    metadata:
+      labels:
+        app: cloudpulse-worker
+    spec:
+      containers:
+      - name: worker
+        image: cloudpulse/backend:latest
+        imagePullPolicy: IfNotPresent
+        command: ["python", "worker.py"]
+        envFrom:
+        - configMapRef:
+            name: cloudpulse-config
+        - secretRef:
+            name: cloudpulse-secrets
+            optional: true
+        resources:
+          requests:
+            cpu: "150m"
+            memory: "256Mi"
+          limits:
+            cpu: "500m"
+            memory: "1Gi"
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cloudpulse-backend-pdb
+  namespace: cloudpulse
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: cloudpulse-backend
 ---
 apiVersion: v1
 kind: Service

@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useState, useEffect, useCallback } from 'react'
 import {
   Activity,
   AlertCircle,
@@ -62,6 +62,46 @@ export function SecurityView({
   const [selectedGroupToRevoke, setSelectedGroupToRevoke] = useState<any | null>(null)
   const [revoking, setRevoking] = useState(false)
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
+  const [gpuAudit, setGpuAudit] = useState<any>(null)
+  const [gpuExceptions, setGpuExceptions] = useState<any[]>([])
+  const [gpuSubmitting, setGpuSubmitting] = useState(false)
+
+  const fetchGpuGovernance = useCallback(async () => {
+    try {
+      const [aRes, eRes] = await Promise.all([
+        fetch(apiUrl('/api/v2/gpu/audit')),
+        fetch(apiUrl('/api/v2/gpu/exceptions')),
+      ])
+      if (aRes.ok) setGpuAudit(await aRes.json())
+      if (eRes.ok) {
+        const d = await eRes.json()
+        setGpuExceptions(Array.isArray(d?.exceptions) ? d.exceptions : [])
+      }
+    } catch {
+      // Governance panel degrades quietly when offline
+    }
+  }, [apiUrl])
+
+  useEffect(() => {
+    fetchGpuGovernance()
+  }, [fetchGpuGovernance])
+
+  const handleGpuExceptionAction = async (exceptionId: string, action: 'approve' | 'reject' | 'revoke') => {
+    setGpuSubmitting(true)
+    try {
+      const res = await fetch(apiUrl(`/api/v2/gpu/exceptions/${exceptionId}/${action}`), { method: 'POST' })
+      if (res.ok) {
+        toast({
+          title: `GPU Exception ${action}d`,
+          description: `Updated exception ${exceptionId.slice(0, 8)} status.`,
+          type: 'success',
+        })
+        fetchGpuGovernance()
+      }
+    } finally {
+      setGpuSubmitting(false)
+    }
+  }
 
   const filteredSecurityGroups = allSecurityGroups.filter((group: any) => {
     const isExposed = Boolean(group.is_publicly_exposed ?? exposedSecurityGroups.some((e: any) => e.group_id === group.group_id))
@@ -430,6 +470,69 @@ export function SecurityView({
           </Card>
         </TabsContent>
       </Tabs>
+
+      {/* GPU Governance & Exception Approval Queue */}
+      <Card className="mt-6 border-border bg-card p-5 shadow-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-border">
+          <div>
+            <h3 className="text-sm font-semibold text-foreground flex items-center gap-2">
+              <ShieldCheck className="size-4 text-foreground" />
+              GPU Exception Governance & Approval Queue
+            </h3>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Restricted accelerator families (p5, p4d, g6, g5, inf2, trn1) require explicit time-bounded exceptions.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-xs">
+            <Badge variant="outline" className="font-mono">
+              Mode: {gpuAudit?.enforcement_mode || 'audit_only'}
+            </Badge>
+            <Badge variant="outline" className="font-mono">
+              Ungated: {gpuAudit?.ungated_gpu_count ?? 0}
+            </Badge>
+            <Badge variant="outline" className="font-mono">
+              Idle GPUs: {gpuAudit?.idle_gpu_count ?? 0}
+            </Badge>
+          </div>
+        </div>
+        {gpuExceptions.length === 0 ? (
+          <p className="py-4 text-xs text-muted-foreground">
+            No pending or active GPU exception requests. Fleet GPU families are tracked automatically.
+          </p>
+        ) : (
+          <div className="mt-3 space-y-2">
+            {gpuExceptions.map((exc: any) => (
+              <div key={exc.id} className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-lg border border-border bg-muted/30 p-3 text-xs">
+                <div className="space-y-0.5">
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-semibold text-foreground">{exc.resource_id_or_family}</span>
+                    <Badge variant="outline" className="text-[10px] uppercase">{exc.status}</Badge>
+                    <span className="text-muted-foreground">Owner: {exc.owner}</span>
+                  </div>
+                  <p className="text-muted-foreground">{exc.justification}</p>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {exc.status === 'pending' && (
+                    <>
+                      <Button size="sm" variant="outline" disabled={gpuSubmitting} onClick={() => handleGpuExceptionAction(exc.id, 'approve')}>
+                        Approve
+                      </Button>
+                      <Button size="sm" variant="ghost" disabled={gpuSubmitting} onClick={() => handleGpuExceptionAction(exc.id, 'reject')}>
+                        Reject
+                      </Button>
+                    </>
+                  )}
+                  {exc.status === 'approved' && (
+                    <Button size="sm" variant="outline" disabled={gpuSubmitting} onClick={() => handleGpuExceptionAction(exc.id, 'revoke')}>
+                      Revoke
+                    </Button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
 
       {/* Revocation Safety Confirmation Dialog */}
       <Dialog open={revokeModalOpen} onOpenChange={setRevokeModalOpen}>

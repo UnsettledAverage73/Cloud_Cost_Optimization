@@ -5,8 +5,10 @@ import boto3
 from collectors.base import AWSBaseCollector
 try:
     from collectors.instance_categorizer import categorize_instance, summarize_categorized_nodes
+    from services.gpu_governance import is_gpu_instance_type, lookup_gpu_monthly_cost, GPU_INSTANCE_CATALOG
 except ImportError:
     from backend.collectors.instance_categorizer import categorize_instance, summarize_categorized_nodes
+    from backend.services.gpu_governance import is_gpu_instance_type, lookup_gpu_monthly_cost, GPU_INSTANCE_CATALOG
 
 logger = logging.getLogger("finops.collectors.ec2")
 
@@ -138,8 +140,12 @@ class EC2Collector(AWSBaseCollector):
                 if mapping.get("Ebs", {}).get("VolumeId")
             ]
 
-            # Base cost estimation
-            base_rate = INSTANCE_MONTHLY_RATES.get(inst_type, 25.00)
+            # Base cost estimation (GPU catalog aware)
+            gpu_sku = is_gpu_instance_type(inst_type)
+            gpu_entry = GPU_INSTANCE_CATALOG.get(inst_type.lower())
+            base_rate = lookup_gpu_monthly_cost(inst_type) if gpu_sku else INSTANCE_MONTHLY_RATES.get(inst_type, 25.00)
+            if base_rate is None:
+                base_rate = INSTANCE_MONTHLY_RATES.get(inst_type, 25.00)
             if platform == "windows":
                 base_rate *= 1.45  # OS license surcharge
             if lifecycle == "spot":
@@ -185,6 +191,8 @@ class EC2Collector(AWSBaseCollector):
                 "image_id": image_id,
                 "cost": monthly_cost,
                 "monthly_cost": monthly_cost,
+                "is_gpu": gpu_sku,
+                "gpu_tier": gpu_entry.get("tier") if gpu_entry else ("gated" if gpu_sku else None),
             }
             instances.append(categorize_instance(base_record, ami_info=ami_map.get(image_id)))
 

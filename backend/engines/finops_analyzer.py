@@ -7,6 +7,14 @@ from engines.storage_optimizer import StorageOptimizer
 from engines.network_optimizer import NetworkOptimizer
 from engines.database_optimizer import DatabaseOptimizer
 from engines.commitment_optimizer import CommitmentOptimizer
+try:
+    from engines.autoscaling_optimizer import AutoscalingOptimizer
+except ImportError:
+    from backend.engines.autoscaling_optimizer import AutoscalingOptimizer
+try:
+    from services.gpu_governance import gpu_governance_service
+except ImportError:
+    from backend.services.gpu_governance import gpu_governance_service
 
 logger = logging.getLogger("finops.engines.analyzer")
 
@@ -26,6 +34,8 @@ class FinOpsAnalyzer:
         network_findings = NetworkOptimizer.analyze(inventory)
         db_findings = DatabaseOptimizer.analyze(inventory)
         commitment_findings = CommitmentOptimizer.analyze(inventory)
+        autoscaling_findings = AutoscalingOptimizer.analyze(inventory)
+        gpu_audit = gpu_governance_service.audit_fleet_gpus(inventory)
 
         # Identify mutually exclusive items and tag alternative options
         # 1. Compute resource: Idle terminate/stop vs Graviton migration / downsizing
@@ -112,6 +122,10 @@ class FinOpsAnalyzer:
             "health_score": health_breakdown["overall_score"],
             "health_breakdown": health_breakdown,
             "forecast": forecast,
+            "autoscaling_findings": autoscaling_findings,
+            "total_autoscaling_floor_savings": round(sum(f.get("monthly_savings", 0.0) for f in autoscaling_findings), 2),
+            "gpu_audit": gpu_audit,
+            "ungated_gpu_count": gpu_audit.get("ungated_gpu_count", 0),
         }
 
     @staticmethod

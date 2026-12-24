@@ -29,8 +29,26 @@ logger = logging.getLogger("cloudpulse.k8s.opencost")
 # Standard AWS/GCP blended hourly resource rates (EKS m6i/c6i amortized)
 HOURLY_CPU_CORE_RATE = 0.031611   # ~$23.08 / core-month
 HOURLY_RAM_GIB_RATE = 0.004237    # ~$3.09 / GiB-month
+HOURLY_GPU_RATE = 1.006           # ~$734.38 / GPU-month (g5.xlarge A10G baseline)
 MONTHLY_STORAGE_GB_RATE = 0.08    # gp3 baseline: $0.08 / GB-month
 HOURS_PER_MONTH = 730.0
+GPU_RESOURCE_KEYS = ("nvidia.com/gpu", "amd.com/gpu", "aws.amazon.com/neuron")
+
+
+def parse_gpu_requests(req_dict: Dict[str, Any]) -> tuple:
+    """Extracts (gpu_count, gpu_resource_type) from a Kubernetes resource requests dict."""
+    if not isinstance(req_dict, dict):
+        return 0.0, None
+    for key in GPU_RESOURCE_KEYS:
+        val = req_dict.get(key)
+        if val is not None:
+            try:
+                cnt = float(val)
+                if cnt > 0:
+                    return cnt, key
+            except (ValueError, TypeError):
+                continue
+    return 0.0, None
 
 CONFIG_DIR = Path.home() / ".cloudpulse"
 CONFIG_FILE = CONFIG_DIR / "k8s_config.json"
@@ -434,6 +452,7 @@ class KubernetesCostEngine:
 
                 cpu_req = parse_k8s_cpu(req.get("cpu", "100m"))
                 ram_req = parse_k8s_memory_gib(req.get("memory", "128Mi"))
+                gpu_req, gpu_type = parse_gpu_requests(req)
 
                 # Live utilization from top
                 top_key = f"{ns}/{pod_name}/{cname}"
@@ -454,6 +473,8 @@ class KubernetesCostEngine:
                         "utilized_cpu_cores": 0.0,
                         "requested_ram_gib": 0.0,
                         "utilized_ram_gib": 0.0,
+                        "requested_gpu_count": 0.0,
+                        "gpu_type": gpu_type,
                         "storage_pvc_gib": 0.0,
                         "labels": labels
                     }
@@ -464,6 +485,9 @@ class KubernetesCostEngine:
                 w_entry["utilized_cpu_cores"] = round(w_entry["utilized_cpu_cores"] + cpu_ut, 3)
                 w_entry["requested_ram_gib"] = round(w_entry["requested_ram_gib"] + ram_req, 3)
                 w_entry["utilized_ram_gib"] = round(w_entry["utilized_ram_gib"] + ram_ut, 3)
+                w_entry["requested_gpu_count"] = round(w_entry["requested_gpu_count"] + gpu_req, 3)
+                if gpu_type and not w_entry.get("gpu_type"):
+                    w_entry["gpu_type"] = gpu_type
 
         discovered = list(workload_aggregates.values())
         if discovered:
@@ -536,15 +560,50 @@ class KubernetesCostEngine:
     # ------------------------------------------------------------------
     # FinOps Financial Analysis & Rightsizing
     # ------------------------------------------------------------------
+    def fetch_prometheus_percentiles(
+        self,
+        namespace: str,
+        workload: str,
+        container: str,
+        prom_url: Optional[str] = None,
+        window: str = "14d",
+    ) -> Dict[str, float]:
+        """Queries Prometheus for p95/p99 CPU and memory usage over the lookback window."""
+        base = (prom_url or os.getenv("PROMETHEUS_URL", "")).strip().rstrip("/")
+        if not base:
+            return {}
+        queries = {
+            "p95_cpu_cores": f'quantile_over_time(0.95, rate(container_cpu_usage_seconds_total{{namespace="{namespace}",pod=~"{workload}.*",container="{container}"}}[5m])[{window}:5m])',
+            "p99_cpu_cores": f'quantile_over_time(0.99, rate(container_cpu_usage_seconds_total{{namespace="{namespace}",pod=~"{workload}.*",container="{container}"}}[5m])[{window}:5m])',
+            "p95_ram_gib": f'quantile_over_time(0.95, container_memory_working_set_bytes{{namespace="{namespace}",pod=~"{workload}.*",container="{container}"}}[{window}:5m]) / 1073741824',
+            "p99_ram_gib": f'quantile_over_time(0.99, container_memory_working_set_bytes{{namespace="{namespace}",pod=~"{workload}.*",container="{container}"}}[{window}:5m]) / 1073741824',
+        }
+        import urllib.parse
+        out: Dict[str, float] = {}
+        for key, expr in queries.items():
+            try:
+                url = f"{base}/api/v1/query?query={urllib.parse.quote(expr, safe='')}"
+                req = urllib.request.Request(url, headers={"Accept": "application/json"})
+                with urllib.request.urlopen(req, timeout=2.5) as resp:
+                    if resp.status == 200:
+                        payload = json.loads(resp.read().decode("utf-8"))
+                        results = payload.get("data", {}).get("result", [])
+                        if results and len(results[0].get("value", [])) >= 2:
+                            out[key] = round(float(results[0]["value"][1]), 3)
+            except Exception:
+                continue
+        return out
+
     def calculate_workload_cost(self, w: Dict[str, Any]) -> Dict[str, Any]:
         """
-        Calculates requested vs utilized costs, idle waste, and efficiency score for a workload.
+        Calculates requested vs utilized costs, GPU allocations, idle waste, and efficiency score for a workload.
         """
         replicas = int(w.get("replicas", 1))
         req_cpu = float(w.get("requested_cpu_cores", 0.0)) * replicas
         ut_cpu = float(w.get("utilized_cpu_cores", 0.0)) * replicas
         req_ram = float(w.get("requested_ram_gib", 0.0)) * replicas
         ut_ram = float(w.get("utilized_ram_gib", 0.0)) * replicas
+        req_gpu = float(w.get("requested_gpu_count", 0.0)) * replicas
         pvc_gb = float(w.get("storage_pvc_gib", 0.0))
 
         # Monthly costs
@@ -552,10 +611,11 @@ class KubernetesCostEngine:
         monthly_cpu_ut_cost = ut_cpu * HOURLY_CPU_CORE_RATE * HOURS_PER_MONTH
         monthly_ram_req_cost = req_ram * HOURLY_RAM_GIB_RATE * HOURS_PER_MONTH
         monthly_ram_ut_cost = ut_ram * HOURLY_RAM_GIB_RATE * HOURS_PER_MONTH
+        monthly_gpu_cost = req_gpu * HOURLY_GPU_RATE * HOURS_PER_MONTH
         monthly_storage_cost = pvc_gb * MONTHLY_STORAGE_GB_RATE
 
-        total_requested_cost = round(monthly_cpu_req_cost + monthly_ram_req_cost + monthly_storage_cost, 2)
-        total_utilized_cost = round(monthly_cpu_ut_cost + monthly_ram_ut_cost + monthly_storage_cost, 2)
+        total_requested_cost = round(monthly_cpu_req_cost + monthly_ram_req_cost + monthly_gpu_cost + monthly_storage_cost, 2)
+        total_utilized_cost = round(monthly_cpu_ut_cost + monthly_ram_ut_cost + monthly_gpu_cost + monthly_storage_cost, 2)
         idle_waste_cost = round(max(0.0, total_requested_cost - total_utilized_cost), 2)
 
         # Efficiency calculation
@@ -574,6 +634,9 @@ class KubernetesCostEngine:
             "utilized_cpu_cores": ut_cpu,
             "requested_ram_gib": req_ram,
             "utilized_ram_gib": ut_ram,
+            "requested_gpu_count": req_gpu,
+            "gpu_type": w.get("gpu_type"),
+            "monthly_gpu_cost": round(monthly_gpu_cost, 2),
             "storage_pvc_gib": pvc_gb,
             "monthly_requested_cost": total_requested_cost,
             "monthly_utilized_cost": total_utilized_cost,
@@ -581,6 +644,10 @@ class KubernetesCostEngine:
             "cpu_efficiency_pct": cpu_eff,
             "ram_efficiency_pct": ram_eff,
             "overall_efficiency_pct": overall_eff,
+            "p95_cpu_cores": w.get("p95_cpu_cores"),
+            "p99_cpu_cores": w.get("p99_cpu_cores"),
+            "p95_ram_gib": w.get("p95_ram_gib"),
+            "p99_ram_gib": w.get("p99_ram_gib"),
             "labels": w.get("labels", {})
         }
 
@@ -617,6 +684,8 @@ class KubernetesCostEngine:
         total_req_cost = sum(item["monthly_requested_cost"] for item in evaluated)
         total_ut_cost = sum(item["monthly_utilized_cost"] for item in evaluated)
         total_idle_cost = sum(item["monthly_idle_waste"] for item in evaluated)
+        total_gpu_cost = round(sum(item.get("monthly_gpu_cost", 0.0) for item in evaluated), 2)
+        total_gpu_count = round(sum(item.get("requested_gpu_count", 0.0) for item in evaluated), 2)
         annual_idle_cost = round(total_idle_cost * 12.0, 2)
 
         cluster_eff = round((total_ut_cost / total_req_cost * 100), 1) if total_req_cost > 0 else 0.0
@@ -652,6 +721,8 @@ class KubernetesCostEngine:
             "monthly_requested_cost": round(total_req_cost, 2),
             "monthly_utilized_cost": round(total_ut_cost, 2),
             "monthly_idle_waste": round(total_idle_cost, 2),
+            "monthly_gpu_cost": total_gpu_cost,
+            "total_gpu_requested": total_gpu_count,
             "annual_idle_waste": annual_idle_cost,
             "overall_efficiency_pct": cluster_eff,
             "formatted_requested_cost": converter.format_dual(total_req_cost, primary_currency=currency),
@@ -715,15 +786,35 @@ class KubernetesCostEngine:
                 single_req_ram = float(w.get("requested_ram_gib", 0.0))
                 single_ut_ram = float(w.get("utilized_ram_gib", 0.0))
 
-                # Safe rightsizing targets: 25% CPU headroom, 20% RAM headroom
-                rec_single_cpu = max(round(single_ut_cpu * 1.25, 2), 0.10)
-                rec_single_ram = max(round(single_ut_ram * 1.20, 2), 0.25)
+                # Prefer real p95/p99 percentiles (from Prometheus or workload payload) over avg usage
+                p95_cpu = w.get("p95_cpu_cores")
+                p99_cpu = w.get("p99_cpu_cores")
+                p95_ram = w.get("p95_ram_gib")
+                p99_ram = w.get("p99_ram_gib")
+                has_percentiles = any(v is not None for v in (p95_cpu, p99_cpu, p95_ram, p99_ram))
+
+                basis_cpu = float(p95_cpu if p95_cpu is not None else single_ut_cpu)
+                basis_ram = float(p95_ram if p95_ram is not None else single_ut_ram)
+                limit_basis_cpu = float(p99_cpu if p99_cpu is not None else max(basis_cpu * 1.5, single_ut_cpu * 1.8))
+                limit_basis_ram = float(p99_ram if p99_ram is not None else max(basis_ram * 1.35, single_ut_ram * 1.4))
+
+                # Safe rightsizing targets: request from p95 (+20-25% headroom), limit from p99 (+20-35% headroom)
+                rec_single_cpu = max(round(basis_cpu * 1.25, 2), 0.10)
+                rec_single_ram = max(round(basis_ram * 1.20, 2), 0.25)
+                rec_limit_cpu = max(round(limit_basis_cpu * 1.30, 2), rec_single_cpu)
+                rec_limit_ram = max(round(limit_basis_ram * 1.25, 2), rec_single_ram)
+
+                oom_risk = "HIGH" if (p99_ram is not None and single_req_ram > 0 and float(p99_ram) / single_req_ram > 0.90) else "LOW"
+                throttling_risk = "HIGH" if (p99_cpu is not None and single_req_cpu > 0 and float(p99_cpu) / single_req_cpu > 0.90) else "LOW"
+                sizing_basis = "p95_p99_percentiles" if has_percentiles else "avg_utilization"
 
                 # Cost recalculation
                 rec_total_cpu = rec_single_cpu * replicas
                 rec_total_ram = rec_single_ram * replicas
                 rec_monthly_cost = round(
-                    (rec_total_cpu * HOURLY_CPU_CORE_RATE + rec_total_ram * HOURLY_RAM_GIB_RATE) * HOURS_PER_MONTH + (metrics["storage_pvc_gib"] * MONTHLY_STORAGE_GB_RATE),
+                    (rec_total_cpu * HOURLY_CPU_CORE_RATE + rec_total_ram * HOURLY_RAM_GIB_RATE) * HOURS_PER_MONTH
+                    + metrics.get("monthly_gpu_cost", 0.0)
+                    + (metrics["storage_pvc_gib"] * MONTHLY_STORAGE_GB_RATE),
                     2
                 )
                 monthly_savings = round(max(0.0, metrics["monthly_requested_cost"] - rec_monthly_cost), 2)
@@ -734,13 +825,15 @@ class KubernetesCostEngine:
                 cur_ram_str = f"{int(single_req_ram * 1024)}Mi"
                 rec_cpu_str = f"{int(rec_single_cpu * 1000)}m" if rec_single_cpu < 1.0 else f"{rec_single_cpu:.1f}"
                 rec_ram_str = f"{int(rec_single_ram * 1024)}Mi"
+                lim_cpu_str = f"{int(rec_limit_cpu * 1000)}m" if rec_limit_cpu < 1.0 else f"{rec_limit_cpu:.1f}"
+                lim_ram_str = f"{int(rec_limit_ram * 1024)}Mi"
 
-                # YAML Manifest Patch Diff
+                # YAML Manifest Patch Diff (includes percentile-derived limits)
                 container_name = w.get("container", "main")
                 yaml_diff = (
                     f"--- a/k8s/{metrics['namespace']}/{metrics['workload']}.yaml\n"
                     f"+++ b/k8s/{metrics['namespace']}/{metrics['workload']}.yaml\n"
-                    f"@@ resources.requests @@\n"
+                    f"@@ resources ({sizing_basis}) @@\n"
                     f"       containers:\n"
                     f"       - name: {container_name}\n"
                     f"         resources:\n"
@@ -749,6 +842,9 @@ class KubernetesCostEngine:
                     f"-            memory: \"{cur_ram_str}\"\n"
                     f"+            cpu: \"{rec_cpu_str}\"\n"
                     f"+            memory: \"{rec_ram_str}\"\n"
+                    f"           limits:\n"
+                    f"+            cpu: \"{lim_cpu_str}\"\n"
+                    f"+            memory: \"{lim_ram_str}\"\n"
                 )
 
                 recommendations.append({
@@ -767,8 +863,17 @@ class KubernetesCostEngine:
                     "formatted_annual_savings": converter.format_dual(annual_savings, primary_currency=currency),
                     "current_cpu": cur_cpu_str,
                     "recommended_cpu": rec_cpu_str,
+                    "recommended_cpu_limit": lim_cpu_str,
                     "current_memory": cur_ram_str,
                     "recommended_memory": rec_ram_str,
+                    "recommended_memory_limit": lim_ram_str,
+                    "sizing_basis": sizing_basis,
+                    "oom_risk": oom_risk,
+                    "throttling_risk": throttling_risk,
+                    "p95_cpu_cores": p95_cpu,
+                    "p99_cpu_cores": p99_cpu,
+                    "p95_ram_gib": p95_ram,
+                    "p99_ram_gib": p99_ram,
                     "yaml_diff": yaml_diff
                 })
 

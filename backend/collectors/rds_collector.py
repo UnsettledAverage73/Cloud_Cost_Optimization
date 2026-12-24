@@ -78,6 +78,12 @@ class RDSCollector(AWSBaseCollector):
             connections_avg = self._get_db_connections_avg(db_id)
             zero_connections = (connections_avg == 0.0) if connections_avg is not None else False
 
+            stopped_at = (
+                tags.get("cloudpulse:stopped_at")
+                or tags.get("stopped_at")
+                or (inst.get("StopTime").isoformat() if hasattr(inst.get("StopTime"), "isoformat") else inst.get("StopTime"))
+            )
+
             instances.append({
                 "db_instance_identifier": db_id,
                 "db_instance_class": db_class,
@@ -90,6 +96,7 @@ class RDSCollector(AWSBaseCollector):
                 "avg_connections_7d": connections_avg,
                 "zero_connections": zero_connections,
                 "create_time": create_time.isoformat() if create_time else None,
+                "stopped_at": stopped_at,
                 "tags": tags,
                 "cost": total_monthly_cost,
                 "monthly_cost": total_monthly_cost,
@@ -111,12 +118,17 @@ class RDSCollector(AWSBaseCollector):
             raw_tags = cluster.get("TagList", [])
             tags = {t.get("Key"): t.get("Value") for t in raw_tags if t.get("Key")}
 
+            sv2_cfg = cluster.get("ServerlessV2ScalingConfiguration")
             clusters.append({
                 "cluster_identifier": cluster_id,
                 "engine": engine,
                 "status": status,
                 "multi_az": multi_az,
                 "cluster_members": members,
+                "serverless_v2_scaling": {
+                    "min_capacity_acu": sv2_cfg.get("MinCapacity"),
+                    "max_capacity_acu": sv2_cfg.get("MaxCapacity"),
+                } if isinstance(sv2_cfg, dict) else None,
                 "tags": tags,
             })
 

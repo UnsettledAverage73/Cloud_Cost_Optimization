@@ -77,6 +77,14 @@ def _db() -> Dict[str, Any]:
     return get_realtime_store()
 
 
+def _get_vault():
+    try:
+        from core.secrets import secret_vault
+    except ImportError:
+        from backend.core.secrets import secret_vault
+    return secret_vault
+
+
 def _load_persisted_state():
     global active_credentials, connected_accounts, revoked_security_groups
     if not STATE_FILE.exists():
@@ -87,23 +95,49 @@ def _load_persisted_state():
     except Exception:
         return
 
+    vault = _get_vault()
     active = state.get("active_connection")
+    needs_migration = False
     if isinstance(active, dict) and active:
-        active_credentials["default"] = active
+        for field in ("access_key", "secret_key", "session_token", "external_id"):
+            val = active.get(field)
+            if isinstance(val, str) and val and not val.startswith("enc:"):
+                needs_migration = True
+        active_credentials["default"] = vault.decrypt_dict_fields(active)
 
     accounts = state.get("connected_accounts", [])
     if isinstance(accounts, list):
-        connected_accounts[:] = [item for item in accounts if isinstance(item, dict)]
+        decrypted_accounts = []
+        for item in accounts:
+            if not isinstance(item, dict):
+                continue
+            for field in ("access_key", "secret_key", "session_token", "external_id"):
+                val = item.get(field)
+                if isinstance(val, str) and val and not val.startswith("enc:"):
+                    needs_migration = True
+            decrypted_accounts.append(vault.decrypt_dict_fields(item))
+        connected_accounts[:] = decrypted_accounts
 
     revoked = state.get("revoked_security_groups", [])
     if isinstance(revoked, list):
         revoked_security_groups.update(revoked)
 
+    if needs_migration:
+        _persist_state()
+
 
 def _persist_state():
+    vault = _get_vault()
+    raw_active = active_credentials.get("default")
+    enc_active = vault.encrypt_dict_fields(raw_active) if isinstance(raw_active, dict) else raw_active
+    enc_accounts = [
+        vault.encrypt_dict_fields(item) if isinstance(item, dict) else item
+        for item in connected_accounts
+    ]
     state = {
-        "active_connection": active_credentials.get("default"),
-        "connected_accounts": connected_accounts,
+        "encryption": "fernet-v1",
+        "active_connection": enc_active,
+        "connected_accounts": enc_accounts,
         "revoked_security_groups": list(revoked_security_groups),
     }
     try:

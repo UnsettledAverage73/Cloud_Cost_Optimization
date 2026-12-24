@@ -10,7 +10,7 @@ import sys
 import logging
 from pathlib import Path
 from typing import Optional, Dict, Any, List
-from fastapi import FastAPI, APIRouter, HTTPException, status, Request
+from fastapi import FastAPI, APIRouter, HTTPException, status, Request, Depends
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -38,6 +38,7 @@ try:
     from engines.finops_analyzer import FinOpsAnalyzer
     from core.state import resolve_active_inventory
     from remediation.sandbox_engine import sandbox_engine, ACTIVE_SIMULATIONS
+    from services.rbac_middleware import FinOpsPermission, require_permission
 except ImportError:
     from backend.microservices.shared_state import (
         _db, _build_aws_session, revoked_security_groups, _persist_state
@@ -54,6 +55,7 @@ except ImportError:
     from backend.engines.finops_analyzer import FinOpsAnalyzer
     from backend.core.state import resolve_active_inventory
     from backend.remediation.sandbox_engine import sandbox_engine, ACTIVE_SIMULATIONS
+    from backend.services.rbac_middleware import FinOpsPermission, require_permission
 
 router = APIRouter(tags=["Remediation & GitOps Microservice"])
 
@@ -63,7 +65,10 @@ router = APIRouter(tags=["Remediation & GitOps Microservice"])
 # =========================================================================
 
 @router.post("/api/security/revoke")
-async def revoke_security_group(payload: dict):
+async def revoke_security_group(
+    payload: dict,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.GITOPS_APPLY)),
+):
     group_id = payload.get("groupId")
     if not group_id:
         raise HTTPException(status_code=400, detail="Missing groupId")
@@ -161,7 +166,10 @@ async def apply_optimization(payload: dict):
 
 
 @router.post("/api/v1/remediate/execute")
-async def execute_remediation_action(payload: dict):
+async def execute_remediation_action(
+    payload: dict,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.GITOPS_APPLY)),
+):
     action = payload.get("action")
     resource_id = payload.get("resource_id")
     dry_run = payload.get("dry_run", True)
@@ -246,7 +254,10 @@ async def simulate_remediation_in_sandbox(payload: dict):
 
 
 @router.post("/api/v2/remediation/execute-action")
-async def execute_remediation_action_v2(payload: dict):
+async def execute_remediation_action_v2(
+    payload: dict,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.GITOPS_APPLY)),
+):
     """
     Direct live action execution:
     Executes live atomic server power-off, volume safety snapshotting, metadata tagging,
@@ -293,7 +304,10 @@ async def execute_remediation_action_v2(payload: dict):
 
 
 @router.post("/api/v2/remediation/rollback")
-async def rollback_remediation_action(payload: dict):
+async def rollback_remediation_action(
+    payload: dict,
+    _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.GITOPS_APPLY)),
+):
     """
     Rolls back a prior remediation action (e.g., restarts a stopped instance to running state).
     """

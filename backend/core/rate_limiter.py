@@ -1,6 +1,7 @@
 """
 CloudPulse Production SRE Sliding-Window Rate Limiter Middleware
-Protects backend infrastructure from denial-of-service, runaway LLM charges, and API abuse.
+Supports Redis-backed distributed sliding window across replicas with automatic
+thread-safe in-memory fallback.
 """
 
 import os
@@ -12,14 +13,14 @@ from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
 from starlette.responses import Response, JSONResponse
 
-# Configurable defaults
-DEFAULT_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_DEFAULT_MAX", "120"))  # per minute
-HIGH_COMPUTE_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_HIGH_COMPUTE_MAX", "40"))  # per minute
+DEFAULT_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_DEFAULT_MAX", "120"))
+HIGH_COMPUTE_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_HIGH_COMPUTE_MAX", "40"))
 WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
 
 HIGH_COMPUTE_PREFIXES = (
     "/api/v2/copilot/chat",
     "/api/v2/copilot/rag",
+    "/api/v2/architect/chat",
     "/api/v2/focus/query",
     "/api/v2/fleet/scan",
     "/api/v2/gitops/pr",
@@ -37,26 +38,34 @@ EXCLUDED_PATHS = (
 
 
 class SlidingWindowRateLimiter:
-    """
-    Thread-safe in-memory sliding-window log rate limiter with TTL auto-cleanup.
-    """
+    """Sliding-window log rate limiter with Redis backend + in-memory fallback."""
 
-    def __init__(self, window_seconds: int = WINDOW_SECONDS):
+    def __init__(self, window_seconds: int = WINDOW_SECONDS, use_redis: bool = True):
         self.window_seconds = window_seconds
+        self.use_redis = use_redis
         self._history: Dict[str, deque] = {}
         self._lock = threading.Lock()
         self._last_cleanup = time.time()
 
     def is_allowed(self, client_key: str, max_requests: int) -> Tuple[bool, int, int]:
-        """
-        Evaluates if request is permitted under sliding window.
-        Returns: (is_allowed, remaining_quota, retry_after_seconds)
-        """
+        if self.use_redis:
+            try:
+                try:
+                    from core.distributed import distributed_coordinator
+                except ImportError:
+                    from backend.core.distributed import distributed_coordinator
+                redis_result = distributed_coordinator.sliding_window_allow(
+                    client_key, max_requests, self.window_seconds
+                )
+                if redis_result is not None:
+                    return redis_result
+            except Exception:
+                pass
+
         now = time.time()
         cutoff = now - self.window_seconds
 
         with self._lock:
-            # Periodic cleanup every 2 minutes
             if now - self._last_cleanup > 120:
                 self._cleanup_expired(cutoff)
                 self._last_cleanup = now
@@ -65,46 +74,36 @@ class SlidingWindowRateLimiter:
                 self._history[client_key] = deque()
 
             timestamps = self._history[client_key]
-
-            # Evict timestamps older than sliding window
             while timestamps and timestamps[0] < cutoff:
                 timestamps.popleft()
 
             if len(timestamps) >= max_requests:
-                # Quota exhausted: retry after oldest item in window expires
                 oldest = timestamps[0]
                 retry_after = max(1, int(oldest + self.window_seconds - now))
                 return False, 0, retry_after
 
-            # Allow request and append timestamp
             timestamps.append(now)
             remaining = max(0, max_requests - len(timestamps))
             return True, remaining, 0
 
     def _cleanup_expired(self, cutoff: float):
-        """Purges stale keys to prevent memory leak."""
         stale_keys = [k for k, q in self._history.items() if not q or q[-1] < cutoff]
         for k in stale_keys:
             del self._history[k]
 
     def reset(self):
-        """Clears all tracking history (useful for test isolation)."""
         with self._lock:
             self._history.clear()
 
 
-# Global limiter instance
 rate_limiter = SlidingWindowRateLimiter()
 
 
 class RateLimitMiddleware(BaseHTTPMiddleware):
-    """
-    FastAPI / Starlette middleware enforcing tiered rate limits per client IP.
-    """
+    """FastAPI / Starlette middleware enforcing tiered rate limits per client IP."""
 
     def __init__(self, app, enabled: Optional[bool] = None):
         super().__init__(app)
-        # Enabled by default unless explicitly disabled via env or constructor
         if enabled is not None:
             self.enabled = enabled
         else:
@@ -115,16 +114,12 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         path = request.url.path
-
-        # Bypass rate limiting for SRE health probes, metrics, and documentation
         if path.startswith(EXCLUDED_PATHS):
             return await call_next(request)
 
-        # Identify client by X-Forwarded-For or client host
         forwarded = request.headers.get("X-Forwarded-For")
         client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
 
-        # Determine limit tier based on endpoint compute intensity
         if path.startswith(HIGH_COMPUTE_PREFIXES):
             max_limit = HIGH_COMPUTE_MAX_REQUESTS
             tier_key = f"{client_ip}:high_compute"
@@ -150,14 +145,14 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
                 content={
                     "error": "Too Many Requests",
                     "detail": f"Rate limit exceeded. Maximum {max_limit} requests per minute allowed.",
-                    "retry_after_seconds": retry_after
+                    "retry_after_seconds": retry_after,
                 },
                 headers={
                     "Retry-After": str(retry_after),
                     "X-RateLimit-Limit": str(max_limit),
                     "X-RateLimit-Remaining": "0",
                     "X-RateLimit-Reset": str(int(time.time() + retry_after)),
-                }
+                },
             )
 
         response = await call_next(request)
