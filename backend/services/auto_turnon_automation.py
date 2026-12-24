@@ -604,7 +604,7 @@ spec:
     ) -> Dict[str, Any]:
         """Wakes targets in dependency order (DBs -> ASGs -> Apps) and arms an automatic TTL shutdown timer."""
         now = now_dt or datetime.now(timezone.utc)
-        ttl_clamped = max(15, min(int(ttl_minutes), 1440))
+        ttl_clamped = max(1, min(int(ttl_minutes), 1440))
         auto_shutdown_at = now + timedelta(minutes=ttl_clamped)
 
         targets = self._resolve_wake_targets(
@@ -662,6 +662,7 @@ spec:
             "sleep_token": sign_override_token(lease_id, "STOP_NOW", exp_ts),
             "extend_token": sign_override_token(lease_id, "KEEP_RUNNING", exp_ts),
             "expires_ts": exp_ts,
+            "_session_ref": session,
         }
         self._wakeups[lease_id] = lease
 
@@ -693,7 +694,7 @@ spec:
         except Exception:
             pass
         return {
-            **{k: v for k, v in lease.items() if k != "targets"},
+            **{k: v for k, v in lease.items() if k not in ("targets", "_session_ref")},
             "remaining_seconds": remaining,
         }
 
@@ -716,8 +717,11 @@ spec:
         lease = self._wakeups.get(lease_id)
         if not lease:
             raise KeyError(f"Wake-up lease '{lease_id}' not found.")
+        if lease.get("status") in ("AUTO_STOPPED", "MANUAL_STOPPED"):
+            return self._public_lease(lease)
         effective_dry_run = lease["dry_run"] if dry_run is None else dry_run
-        executor = SafeRemediationExecutor(session=session)
+        effective_session = session if session is not None else lease.get("_session_ref")
+        executor = SafeRemediationExecutor(session=effective_session)
         shutdown_waves: List[Dict[str, Any]] = []
         for idx, tier_types in enumerate(STOP_WAVE_ORDER, start=1):
             tier_targets = [t for t in lease.get("targets", []) if t["resource_type"] in tier_types]
@@ -760,8 +764,8 @@ spec:
                     stopped.append(
                         self.sleep_lease(
                             lease_id,
-                            session=session,
-                            dry_run=dry_run,
+                            session=session if session is not None else lease.get("_session_ref"),
+                            dry_run=lease["dry_run"] if dry_run is None else dry_run,
                             reason="Automatic TTL shutdown timer expired.",
                             auto_expired=True,
                         )

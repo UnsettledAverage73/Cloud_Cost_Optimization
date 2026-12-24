@@ -11,7 +11,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List
-from fastapi import FastAPI, APIRouter, HTTPException, status, Request, Depends
+from fastapi import FastAPI, APIRouter, HTTPException, status, Request, Depends, BackgroundTasks
 from fastapi.responses import HTMLResponse
 from fastapi.middleware.cors import CORSMiddleware
 
@@ -544,10 +544,98 @@ async def sweep_expired_wakeups(
     dry_run: Optional[bool] = None,
     _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
 ):
-    effective_dry_run = (not settings.enable_live_scheduling) if dry_run is None else bool(dry_run)
+    effective_dry_run = None if dry_run is None else bool(dry_run)
     session = _build_aws_session() if not is_demo_mode else None
     stopped = auto_turnon_automation.sweep_expired_wakeups(session=session, dry_run=effective_dry_run)
     return {"status": "success", "stopped_count": len(stopped), "stopped": stopped}
+
+
+def _execute_async_instance_wake_and_arm_ttl(
+    instance_id: str,
+    ttl_minutes: int,
+    requested_by: str,
+    reason: str,
+    dry_run: bool,
+    session,
+    inventory_snapshot: Dict[str, Any],
+    lease_id_holder: Dict[str, str],
+):
+    """Runs EC2/RDS start + TTL auto-shutdown timer in a background thread without blocking HTTP 202."""
+    import threading
+    lease = auto_turnon_automation.wake_up(
+        inventory=inventory_snapshot,
+        k8s_workloads=getattr(opencost_engine, "workloads", []) if opencost_engine else [],
+        resource_ids=[instance_id],
+        ttl_minutes=ttl_minutes,
+        requested_by=requested_by,
+        reason=reason,
+        session=session,
+        dry_run=dry_run,
+    )
+    lid = lease["id"]
+    lease_id_holder["id"] = lid
+
+    def _ttl_fire():
+        try:
+            auto_turnon_automation.sleep_lease(
+                lid,
+                session=session,
+                dry_run=dry_run,
+                reason=f"Automatic TTL shutdown timer ({ttl_minutes}m) expired.",
+                auto_expired=True,
+            )
+        except Exception:
+            pass
+
+    timer = threading.Timer(ttl_minutes * 60.0, _ttl_fire)
+    timer.daemon = True
+    timer.start()
+
+
+@router.post("/api/v1/instances/{instance_id}/wake", status_code=status.HTTP_202_ACCEPTED)
+async def wake_instance_on_demand(
+    instance_id: str,
+    background_tasks: BackgroundTasks,
+    payload: Optional[dict] = None,
+    identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    """
+    Immediately returns 202 Accepted and wakes the instance in the background,
+    automatically scheduling ec2:StopInstances when ttl_minutes expires (min 1 minute).
+    """
+    body = payload or {}
+    ttl_minutes = max(1, min(int(body.get("ttl_minutes", 3)), 1440))
+    requested_dry_run = body.get("dry_run")
+    effective_dry_run = (not settings.enable_live_scheduling) if requested_dry_run is None else bool(requested_dry_run)
+    session = _build_aws_session() if not is_demo_mode else None
+    inv_snapshot = dict(_db())
+    holder: Dict[str, str] = {}
+
+    background_tasks.add_task(
+        _execute_async_instance_wake_and_arm_ttl,
+        instance_id=instance_id,
+        ttl_minutes=ttl_minutes,
+        requested_by=identity.get("user", "operator"),
+        reason=body.get("reason", f"On-demand wake via API (TTL {ttl_minutes}m)"),
+        dry_run=effective_dry_run,
+        session=session,
+        inventory_snapshot=inv_snapshot,
+        lease_id_holder=holder,
+    )
+    from datetime import timedelta as _td
+    auto_stop_eta = (datetime.now(timezone.utc) + _td(minutes=ttl_minutes)).isoformat()
+    return {
+        "status": "accepted",
+        "instance_id": instance_id,
+        "ttl_minutes": ttl_minutes,
+        "dry_run": effective_dry_run,
+        "auto_shutdown_at": auto_stop_eta,
+        "message": (
+            f"Wake-up accepted for {instance_id} (dry_run={effective_dry_run}). "
+            f"Automatic shutdown armed for {ttl_minutes} minute(s) (~{auto_stop_eta})."
+        ),
+        "status_url": "/api/v2/schedules/turn-on/wakeups",
+    }
 
 
 # Standalone Microservice FastAPI App definition

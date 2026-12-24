@@ -719,3 +719,34 @@ def test_render_connect_defers_heavy_scan_to_background(monkeypatch):
     shared_state._session_buckets.pop("cp-render-fast-9999", None)
 
 
+def test_instance_wake_202_and_3min_ttl():
+    from fastapi.testclient import TestClient
+    import main as main_mod
+    from services.auto_turnon_automation import auto_turnon_automation
+
+    client = TestClient(main_mod.app)
+    res = client.post(
+        "/api/v1/instances/i-test-3min-wake/wake",
+        json={"ttl_minutes": 3, "dry_run": True},
+    )
+    assert res.status_code == 202
+    data = res.json()
+    assert data["status"] == "accepted"
+    assert data["ttl_minutes"] == 3
+    assert data["instance_id"] == "i-test-3min-wake"
+    assert data["dry_run"] is True
+
+    # Confirm the BackgroundTask created an ACTIVE 3-minute lease (not clamped to 15m)
+    leases = [w for w in auto_turnon_automation.list_wakeups() if "i-test-3min-wake" in w["resource_ids"]]
+    assert len(leases) >= 1
+    assert leases[0]["ttl_minutes"] == 3
+    assert "_session_ref" not in leases[0]
+
+    # Sweep immediately at +4 minutes -> auto-stopped
+    stopped = auto_turnon_automation.sweep_expired_wakeups(
+        now_dt=datetime.now(timezone.utc) + timedelta(minutes=4),
+        dry_run=True,
+    )
+    assert any(s["id"] == leases[0]["id"] and s["status"] == "AUTO_STOPPED" for s in stopped)
+
+
