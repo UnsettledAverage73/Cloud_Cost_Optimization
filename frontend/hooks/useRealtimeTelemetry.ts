@@ -190,8 +190,16 @@ export function useRealtimeTelemetry(
     return () => {
       isSubscribed = false;
       if (wsRef.current) {
-        wsRef.current.close();
+        const socket = wsRef.current;
         wsRef.current = null;
+        if (socket.readyState === WebSocket.OPEN) {
+          try { socket.close(); } catch {}
+        } else if (socket.readyState === WebSocket.CONNECTING) {
+          socket.onopen = () => { try { socket.close(); } catch {} };
+          socket.onmessage = null;
+          socket.onerror = null;
+          socket.onclose = null;
+        }
       }
       if (reconnectTimeoutRef.current) {
         clearTimeout(reconnectTimeoutRef.current);

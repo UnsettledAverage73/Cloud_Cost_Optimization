@@ -150,10 +150,23 @@ export function useRealtimeEventStream({
       clearTimers()
       onConnRef.current?.(false)
       if (ws) {
-        try {
-          ws.close()
-        } catch {}
+        const socket = ws
         ws = null
+        if (socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.close()
+          } catch {}
+        } else if (socket.readyState === WebSocket.CONNECTING) {
+          // Close cleanly after handshake completes to avoid "closed before established" console errors
+          socket.onopen = () => {
+            try {
+              socket.close()
+            } catch {}
+          }
+          socket.onmessage = null
+          socket.onerror = null
+          socket.onclose = null
+        }
       }
     }
   }, [enabled])

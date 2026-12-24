@@ -127,3 +127,45 @@ def test_eventbridge_setup_endpoint():
     assert data["websocket_url"].startswith(("wss://", "ws://"))
     assert data["websocket_url"].endswith("/ws/events")
     assert data["eventbridge_pattern"]["source"] == ["aws.ec2"]
+
+
+def test_get_node_details_syncs_live_aws_state_without_500():
+    """Regression test: GET /api/v1/resources/nodes/{id} must import _build_aws_session and sync live EC2 state."""
+    from unittest.mock import MagicMock, patch
+    client = TestClient(app)
+    inst_id = "i-node-detail-live-sync"
+    db = shared_state._db()
+    orig_nodes = list(db.get("nodes", []))
+    orig_demo = shared_state.is_demo_mode
+    orig_refresh = shared_state._last_live_refresh_time
+
+    mock_ec2 = MagicMock()
+    mock_ec2.describe_instances.return_value = {
+        "Reservations": [{"Instances": [{"State": {"Name": "stopped"}}]}]
+    }
+    mock_session = MagicMock()
+    mock_session.client.return_value = mock_ec2
+
+    try:
+        shared_state.is_demo_mode = True
+        shared_state._last_live_refresh_time = 9e12
+        db["nodes"] = [{
+            "instance_id": inst_id,
+            "name": "prod1",
+            "state": "running",
+            "region": "us-east-1",
+            "instance_type": "t3.micro",
+            "cost": 7.6,
+            "tags": {},
+        }]
+        with patch("microservices.analytics_service._build_aws_session", return_value=mock_session):
+            res = client.get(f"/api/v1/resources/nodes/{inst_id}")
+        assert res.status_code == 200
+        body = res.json()
+        assert body["instance_id"] == inst_id
+        assert body["state"] == "stopped"
+        assert db["nodes"][0]["state"] == "stopped"
+    finally:
+        db["nodes"] = orig_nodes
+        shared_state.is_demo_mode = orig_demo
+        shared_state._last_live_refresh_time = orig_refresh

@@ -21,7 +21,7 @@ for p in [str(_backend_dir), str(_repo_dir)]:
 
 try:
     from microservices.shared_state import (
-        _db, _ensure_live_aws_state, _frontend_spend, _frontend_nodes,
+        _db, _build_aws_session, _ensure_live_aws_state, _frontend_spend, _frontend_nodes,
         _frontend_categorized_nodes, _normalize_node, _frontend_alerts,
         _frontend_optimizations, get_realtime_store
     )
@@ -47,7 +47,7 @@ try:
     from database.models import DailySpendRecord
 except ImportError:
     from backend.microservices.shared_state import (
-        _db, _ensure_live_aws_state, _frontend_spend, _frontend_nodes,
+        _db, _build_aws_session, _ensure_live_aws_state, _frontend_spend, _frontend_nodes,
         _frontend_categorized_nodes, _normalize_node, _frontend_alerts,
         _frontend_optimizations, get_realtime_store
     )
