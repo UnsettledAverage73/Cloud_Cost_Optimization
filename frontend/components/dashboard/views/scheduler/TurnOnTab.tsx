@@ -1,0 +1,165 @@
+'use client'
+
+import React from 'react'
+import { Zap } from 'lucide-react'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
+import { Input } from '@/components/ui/input'
+import type { StrategyArtifact, TurnOnStrategy, WakeupLease } from './types'
+
+interface TurnOnTabProps {
+  wakeEnv: string
+  onWakeEnvChange: (value: string) => void
+  wakeTtlMinutes: number
+  onWakeTtlChange: (value: number) => void
+  waking: boolean
+  onWakeOnDemand: () => void
+  turnOnStrategies: TurnOnStrategy[]
+  onGenerateTemplate: (strategyId: string) => void
+  selectedStrategyArtifact: StrategyArtifact | null
+  onCloseArtifact: () => void
+  wakeups: WakeupLease[]
+  onSleepWakeup: (wakeupId: string) => void
+}
+
+export function TurnOnTab({
+  wakeEnv,
+  onWakeEnvChange,
+  wakeTtlMinutes,
+  onWakeTtlChange,
+  waking,
+  onWakeOnDemand,
+  turnOnStrategies,
+  onGenerateTemplate,
+  selectedStrategyArtifact,
+  onCloseArtifact,
+  wakeups,
+  onSleepWakeup,
+}: TurnOnTabProps) {
+  return (
+    <div className="space-y-4">
+      <Card className="border-white/8 bg-card/70 backdrop-blur">
+        <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-base font-semibold">Priority Auto Turn-On Automation</CardTitle>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Prioritises automated DB-before-app startup alongside scheduled shutdowns for zero manual friction.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={wakeEnv}
+              onChange={(e) => onWakeEnvChange(e.target.value)}
+              placeholder="env (dev/staging)"
+              className="w-32 h-8 text-xs font-mono"
+            />
+            <Input
+              type="number"
+              min={15}
+              max={1440}
+              value={wakeTtlMinutes}
+              onChange={(e) => onWakeTtlChange(Number(e.target.value) || 120)}
+              className="w-24 h-8 text-xs font-mono"
+              title="Auto-shutdown TTL (minutes)"
+            />
+            <Button size="sm" disabled={waking} onClick={onWakeOnDemand}>
+              <Zap className="size-3.5 mr-1.5" />
+              {waking ? 'Waking...' : 'Wake On-Demand (+TTL)'}
+            </Button>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {turnOnStrategies.map((st) => (
+              <div
+                key={st.id}
+                className="rounded-lg border border-border bg-muted/30 p-3.5 flex flex-col justify-between gap-2 text-xs"
+              >
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-semibold text-foreground">{st.name}</span>
+                    <Badge variant="outline" className="text-[10px] font-mono">
+                      {st.decoupled_from_backend ? 'Decoupled' : 'API / Slack'}
+                    </Badge>
+                  </div>
+                  <p className="text-muted-foreground">{st.tagline}</p>
+                  <div className="text-[11px] font-mono text-muted-foreground pt-1">
+                    Idle Cost: <span className="text-foreground">{st.idle_cost}</span> · {st.max_savings_profile}
+                  </div>
+                </div>
+                <div className="flex justify-end pt-2 border-t border-border/60">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-xs"
+                    onClick={() => onGenerateTemplate(st.id)}
+                  >
+                    Generate Template
+                  </Button>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {selectedStrategyArtifact && (
+            <div className="rounded-lg border border-border bg-slate-950 p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between text-slate-200">
+                <span className="font-semibold">
+                  Generated Blueprint: {selectedStrategyArtifact.strategy?.name}
+                </span>
+                <Button size="sm" variant="ghost" className="h-6 text-[11px] text-slate-300" onClick={onCloseArtifact}>
+                  Close
+                </Button>
+              </div>
+              {Object.entries(selectedStrategyArtifact.artifacts || {}).map(([name, content]) => (
+                <div key={name} className="space-y-1">
+                  <div className="text-[10px] font-mono text-cyan-300 uppercase">{name}</div>
+                  <pre className="max-h-56 overflow-auto rounded border border-white/10 bg-black/60 p-2.5 font-mono text-[11px] text-emerald-300">
+                    {String(content)}
+                  </pre>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {wakeups.length > 0 && (
+            <div className="pt-3 border-t border-border space-y-2">
+              <div className="text-xs font-semibold text-foreground">
+                On-Demand Wake-Up Leases & Auto-Shutdown Timers
+              </div>
+              {wakeups.slice(0, 6).map((wk) => (
+                <div
+                  key={wk.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-muted/20 p-2 text-[11px] font-mono"
+                >
+                  <span>
+                    {wk.environment || (wk.resource_ids || []).join(', ')} · {wk.requested_by} ·{' '}
+                    {wk.status === 'ACTIVE'
+                      ? `auto-stops in ${Math.floor((wk.remaining_seconds || 0) / 60)}m`
+                      : wk.status}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Badge variant="outline" className="text-[10px]">
+                      {wk.status}
+                    </Badge>
+                    {wk.status === 'ACTIVE' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-6 text-[10px]"
+                        onClick={() => onSleepWakeup(wk.id)}
+                      >
+                        Sleep Now
+                      </Button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
