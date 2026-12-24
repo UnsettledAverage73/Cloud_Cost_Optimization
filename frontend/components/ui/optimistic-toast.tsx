@@ -62,14 +62,14 @@ export function OptimisticToastProvider({ children }: { children: ReactNode }) {
           const isError = t.type === 'error'
 
           const borderStyle = isSuccess
-            ? 'border-emerald-500/30 bg-slate-950/90 text-foreground shadow-[0_8px_32px_-4px_rgba(16,185,129,0.25)]'
+            ? 'border-emerald-500/30 bg-zinc-950/90 text-zinc-50 shadow-2xl shadow-emerald-500/10'
             : isSecurity
-            ? 'border-cyan-500/30 bg-slate-950/90 text-foreground shadow-[0_8px_32px_-4px_rgba(6,182,212,0.25)]'
+            ? 'border-indigo-500/30 bg-zinc-950/90 text-zinc-50 shadow-2xl shadow-indigo-500/10'
             : isWarning
-            ? 'border-amber-500/30 bg-slate-950/90 text-foreground shadow-[0_8px_32px_-4px_rgba(245,158,11,0.25)]'
+            ? 'border-amber-500/30 bg-zinc-950/90 text-zinc-50 shadow-2xl shadow-amber-500/10'
             : isError
-            ? 'border-rose-500/30 bg-slate-950/90 text-foreground shadow-[0_8px_32px_-4px_rgba(244,63,94,0.25)]'
-            : 'border-white/15 bg-slate-950/90 text-foreground shadow-xl'
+            ? 'border-red-500/30 bg-zinc-950/90 text-zinc-50 shadow-2xl shadow-red-500/10'
+            : 'border-white/12 bg-zinc-950/90 text-zinc-50 shadow-2xl'
 
           const iconColor = isSuccess
             ? 'text-emerald-400 bg-emerald-500/10 border-emerald-500/20'

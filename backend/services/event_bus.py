@@ -176,11 +176,15 @@ class RealtimeEventBus:
         account_id: Optional[str] = None,
         source: str = "aws_webhook",
     ) -> Dict[str, Any]:
+        clean_state = str(state).lower().strip()
+        prev_clean = str(previous_state).lower().strip() if previous_state else None
         return {
             "type": "INSTANCE_STATE_CHANGED",
+            "event": "EC2_STATE_CHANGE",
             "instance_id": instance_id,
-            "state": str(state).lower().strip(),
-            "previous_state": str(previous_state).lower().strip() if previous_state else None,
+            "instanceId": instance_id,
+            "state": clean_state,
+            "previous_state": prev_clean,
             "region": region,
             "account_id": account_id,
             "source": source,

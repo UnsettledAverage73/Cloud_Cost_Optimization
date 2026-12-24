@@ -25,6 +25,50 @@ def test_tcp_websocket_events_heartbeat_and_connect():
         assert pong["type"] == "PONG"
 
 
+def test_ws_instances_alias_plain_text_ping_pong_and_ec2_state_change():
+    """Verify /ws/instances accepts plain-text ping -> pong and delivers EC2_STATE_CHANGE events."""
+    client = TestClient(app)
+    sid = "sess-ws-instances-alias"
+    inst_id = "i-ws-instances-001"
+    with shared_state._SESSION_LOCK:
+        bucket = shared_state._new_session_bucket()
+        bucket["active_credential"] = {"account_id": "444455556666"}
+        bucket["store"]["nodes"] = [
+            {"instance_id": inst_id, "name": "web-1", "state": "running", "region": "us-east-1"}
+        ]
+        bucket["last_live_refresh_time"] = 9e12
+        shared_state._session_buckets[sid] = bucket
+
+    try:
+        with client.websocket_connect(f"/ws/instances?session_id={sid}") as ws:
+            welcome = ws.receive_json()
+            assert welcome["type"] == "CONNECTED"
+            ws.send_text("ping")
+            assert ws.receive_text() == "pong"
+
+            res = client.post(
+                "/api/v2/webhooks/aws-events",
+                json={
+                    "detail-type": "EC2 Instance State-change Notification",
+                    "source": "aws.ec2",
+                    "account": "444455556666",
+                    "region": "us-east-1",
+                    "detail": {"instance-id": inst_id, "state": "stopped"},
+                },
+            )
+            assert res.status_code == 200
+            pushed = ws.receive_json()
+            assert pushed["event"] == "EC2_STATE_CHANGE"
+            assert pushed["type"] == "INSTANCE_STATE_CHANGED"
+            assert pushed["instanceId"] == inst_id
+            assert pushed["instance_id"] == inst_id
+            assert pushed["state"] == "stopped"
+    finally:
+        with shared_state._SESSION_LOCK:
+            shared_state._session_buckets.pop(sid, None)
+        telemetry_hub.buffers.pop(inst_id, None)
+
+
 def test_eventbridge_webhook_updates_state_clears_buffer_and_pushes_over_tcp_ws():
     """Verify AWS EventBridge EC2 state-change pushes live to owning session only over TCP WebSocket."""
     client = TestClient(app)
@@ -80,7 +124,9 @@ def test_eventbridge_webhook_updates_state_clears_buffer_and_pushes_over_tcp_ws(
             # Owner receives live push immediately over TCP WebSocket
             pushed = ws_owner.receive_json()
             assert pushed["type"] == "INSTANCE_STATE_CHANGED"
+            assert pushed["event"] == "EC2_STATE_CHANGE"
             assert pushed["instance_id"] == inst_id
+            assert pushed["instanceId"] == inst_id
             assert pushed["state"] == "stopped"
             assert pushed["previous_state"] == "running"
 

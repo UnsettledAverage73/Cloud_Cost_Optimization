@@ -2,7 +2,7 @@ import { useEffect, useRef } from 'react'
 import { getClientSessionId } from '@/lib/session'
 
 export interface InstanceStateEvent {
-  type: 'INSTANCE_STATE_CHANGED'
+  type: 'INSTANCE_STATE_CHANGED' | 'EC2_STATE_CHANGE'
   instance_id: string
   state: string
   previous_state?: string | null
@@ -19,10 +19,12 @@ interface UseRealtimeEventStreamOptions {
   onReconnect?: () => void
 }
 
+const DEFAULT_PROD_WS_URL = 'wss://cloud-cost-optimization.onrender.com/ws/instances'
+
 /**
- * Maintains a persistent full-duplex TCP WebSocket connection to `/ws/events`
- * so AWS EventBridge/SNS webhooks, Slack Turn-Off actions, and auto-shutdowns
- * update the dashboard instantly without polling or manual refresh.
+ * Persistent full-duplex TCP WebSocket connection to `/ws/instances`.
+ * Sends a `"ping"` keep-alive every 25s, auto-reconnects with exponential backoff,
+ * and handles both `EC2_STATE_CHANGE` and `INSTANCE_STATE_CHANGED` live events.
  */
 export function useRealtimeEventStream({
   enabled,
@@ -64,18 +66,40 @@ export function useRealtimeEventStream({
     const resolveWsUrl = () => {
       const apiBase = (process.env.NEXT_PUBLIC_API_URL || '').trim().replace(/\/+$/, '')
       const wsBase = (process.env.NEXT_PUBLIC_WS_URL || '').trim().replace(/\/+$/, '')
-      let base: string
+      let url: string
       if (wsBase) {
-        base = wsBase.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:')
+        const norm = wsBase.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:')
+        url = norm.endsWith('/ws/instances') || norm.endsWith('/ws/events') ? norm : `${norm}/ws/instances`
       } else if (apiBase) {
-        base = apiBase.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:')
+        url = `${apiBase.replace(/^http:/, 'ws:').replace(/^https:/, 'wss:')}/ws/instances`
+      } else if (window.location.hostname === 'localhost' || window.location.hostname === '127.0.0.1') {
+        url = 'ws://localhost:8000/ws/instances'
       } else {
-        const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-        base = `${protocol}//${window.location.host}`
+        url = DEFAULT_PROD_WS_URL
       }
       const sid = getClientSessionId()
-      const query = sid ? `?session_id=${encodeURIComponent(sid)}` : ''
-      return `${base}/ws/events${query}`
+      return sid ? `${url}?session_id=${encodeURIComponent(sid)}` : url
+    }
+
+    const handleStateMessage = (msg: any) => {
+      const instanceId = msg?.instance_id || msg?.instanceId || msg?.detail?.['instance-id']
+      const nextState = msg?.state || msg?.detail?.state
+      const isMatch =
+        msg?.type === 'EC2_STATE_CHANGE' ||
+        msg?.type === 'INSTANCE_STATE_CHANGED' ||
+        msg?.event === 'EC2_STATE_CHANGE'
+      if (isMatch && instanceId && nextState) {
+        onStateRef.current({
+          type: 'EC2_STATE_CHANGE',
+          instance_id: String(instanceId),
+          state: String(nextState).toLowerCase(),
+          previous_state: msg.previous_state ?? null,
+          region: msg.region ?? null,
+          account_id: msg.account_id ?? null,
+          source: msg.source || 'ws/instances',
+          timestamp: msg.timestamp,
+        })
+      }
     }
 
     const connect = () => {
@@ -104,7 +128,7 @@ export function useRealtimeEventStream({
         hbTimer = setInterval(() => {
           if (ws && ws.readyState === WebSocket.OPEN) {
             try {
-              ws.send(JSON.stringify({ type: 'PING' }))
+              ws.send('ping')
             } catch {}
           }
         }, 25000)
@@ -112,19 +136,18 @@ export function useRealtimeEventStream({
 
       ws.onmessage = (evt) => {
         if (cancelled) return
+        if (typeof evt.data === 'string' && evt.data.trim().toLowerCase() === 'pong') {
+          return
+        }
         try {
           const msg = JSON.parse(evt.data)
-          if (msg?.type === 'INSTANCE_STATE_CHANGED' && msg.instance_id && msg.state) {
-            onStateRef.current(msg as InstanceStateEvent)
-          } else if (msg?.type === 'CONNECTED' && Array.isArray(msg.recent_events)) {
-            msg.recent_events.forEach((ev: any) => {
-              if (ev?.type === 'INSTANCE_STATE_CHANGED' && ev.instance_id && ev.state) {
-                onStateRef.current(ev as InstanceStateEvent)
-              }
-            })
+          if (msg?.type === 'CONNECTED' && Array.isArray(msg.recent_events)) {
+            msg.recent_events.forEach(handleStateMessage)
+          } else {
+            handleStateMessage(msg)
           }
         } catch {
-          // ignore malformed frames
+          // ignore non-JSON frames
         }
       }
 
@@ -138,7 +161,7 @@ export function useRealtimeEventStream({
 
       ws.onerror = () => {
         try {
-          ws?.close()
+          if (ws && ws.readyState === WebSocket.OPEN) ws.close()
         } catch {}
       }
     }
@@ -157,7 +180,6 @@ export function useRealtimeEventStream({
             socket.close()
           } catch {}
         } else if (socket.readyState === WebSocket.CONNECTING) {
-          // Close cleanly after handshake completes to avoid "closed before established" console errors
           socket.onopen = () => {
             try {
               socket.close()

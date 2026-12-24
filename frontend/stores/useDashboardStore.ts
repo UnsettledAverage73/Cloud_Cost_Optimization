@@ -29,13 +29,13 @@ export const AUTOREFRESH_STORAGE_KEY = 'cloudpulse_auto_refresh'
 export const THEME_STORAGE_KEY = 'cloudpulse_theme'
 
 export function getStoredTheme(): boolean {
-  if (typeof window === 'undefined') return true
+  if (typeof window === 'undefined') return false // Default to Obsidian dark mode
   try {
     const raw = window.localStorage.getItem(THEME_STORAGE_KEY)
-    if (raw === null) return true // Default to white/light dashboard
+    if (raw === null) return false
     return raw === 'light' || raw === 'true'
   } catch {
-    return true
+    return false
   }
 }
 
@@ -128,6 +128,12 @@ export interface DashboardStoreState {
   // Filters & Controls
   provider: CloudProvider
   setProvider: (provider: CloudProvider) => void
+  teamFilter: 'all' | 'dev' | 'staging' | 'prod'
+  setTeamFilter: (team: 'all' | 'dev' | 'staging' | 'prod') => void
+  idleOnlyFilter: boolean
+  setIdleOnlyFilter: (idleOnly: boolean) => void
+  pendingActions: Record<string, 'starting' | 'stopping' | 'waking' | 'resizing'>
+  setPendingAction: (instanceId: string, action: 'starting' | 'stopping' | 'waking' | 'resizing' | null) => void
   currency: Currency
   setCurrency: (currency: Currency) => void
   search: string
@@ -227,7 +233,7 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
 
   return {
     // Navigation & UI Layout
-    view: 'inventory',
+    view: 'overview',
     setView: (view) => set({ view }),
     collapsed: false,
     setCollapsed: (collapsed) => set({ collapsed }),
@@ -273,6 +279,18 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
       set({ provider })
       get().invalidateCache()
     },
+    teamFilter: 'all',
+    setTeamFilter: (teamFilter) => set({ teamFilter }),
+    idleOnlyFilter: false,
+    setIdleOnlyFilter: (idleOnlyFilter) => set({ idleOnlyFilter }),
+    pendingActions: {},
+    setPendingAction: (instanceId, action) =>
+      set((prev) => {
+        const next = { ...prev.pendingActions }
+        if (action === null) delete next[instanceId]
+        else next[instanceId] = action
+        return { pendingActions: next }
+      }),
     currency: 'USD',
     setCurrency: (currency) => set({ currency }),
     search: '',
@@ -481,6 +499,18 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
             }
           : prev.completeInventory
 
+        if (Object.keys(prev.pendingActions).includes(instanceId) && (cleanState === 'running' || cleanState === 'stopped')) {
+          const nextPending = { ...prev.pendingActions }
+          delete nextPending[instanceId]
+          return {
+            nodes: updatedNodes,
+            summary: updatedSummary,
+            selectedNode: updatedSelectedNode,
+            selectedNodeDetail: updatedSelectedDetail,
+            completeInventory: updatedComplete,
+            pendingActions: nextPending,
+          }
+        }
         if (!changed && !updatedSelectedNode && !updatedComplete) return prev
         return {
           nodes: updatedNodes,
