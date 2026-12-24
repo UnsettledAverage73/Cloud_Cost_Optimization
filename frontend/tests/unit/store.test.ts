@@ -256,4 +256,35 @@ describe('Zustand Dashboard Store & Caching Orchestrator', () => {
     expect(state.dataSources['free_tier']?.status).toBe('partial')
     expect(state.dataSources['complete_inventory']?.status).toBe('partial')
   })
+
+  it('resets stale local session cleanly when /api/v1/connect-cloud/state reports connected=false (no 401 storm)', async () => {
+    useDashboardStore.setState({
+      connectionReady: true,
+      connectionState: { connected: true, status: 'success', message: 'Connected' },
+      nodes: [{ instance_id: 'i-stale-1', state: 'running' } as any],
+      realtimeConnected: true,
+    })
+
+    const mockFetch = vi.fn().mockImplementation((url: string) => {
+      if (url.includes('/api/v1/connect-cloud/state')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ connected: false, status: 'disconnected' }),
+        })
+      }
+      return Promise.resolve({ ok: false, status: 401, json: () => Promise.resolve({ detail: 'Unauthorized' }) })
+    })
+    global.fetch = mockFetch as any
+
+    await useDashboardStore.getState().fetchData((path: string) => `http://localhost:8000${path}`, true)
+
+    const state = useDashboardStore.getState()
+    expect(state.connectionState.connected).toBe(false)
+    expect(state.realtimeConnected).toBe(false)
+    expect(state.nodes).toEqual([])
+    expect(state.dataError).toContain('session expired')
+    // Only the single state check should have been called — zero 401 data fetches
+    expect(mockFetch).toHaveBeenCalledTimes(1)
+  })
 })

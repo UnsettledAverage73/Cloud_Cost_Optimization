@@ -577,6 +577,54 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
         return
       }
 
+      const clearStaleLocalSession = (message: string) => {
+        if (typeof window !== 'undefined') {
+          try {
+            window.localStorage.removeItem(CONNECTION_STORAGE_KEY)
+          } catch {}
+        }
+        set({
+          connectionState: { connected: false, status: 'disconnected', message },
+          connectedAccounts: [],
+          selectedAccountKey: '',
+          realtimeConnected: false,
+          summary: null,
+          nodes: [],
+          telemetry: [],
+          spend: [],
+          alerts: [],
+          optimizations: [],
+          securityAudit: null,
+          applied: [],
+          freeTierData: null,
+          completeInventory: null,
+          dataSources: {},
+          lastFetchedAt: null,
+          dataError: message,
+          loading: false,
+          syncing: false,
+        })
+      }
+
+      // Check backend session state FIRST so a Render restart never triggers 10x 401 console errors
+      try {
+        const sid = typeof window !== 'undefined' ? getClientSessionId() : ''
+        const stateRes = await fetch(apiUrl('/api/v1/connect-cloud/state'), {
+          headers: sid ? { [SESSION_HEADER_NAME]: sid } : undefined,
+        })
+        if (stateRes.ok) {
+          const stateBody = await stateRes.json().catch(() => null)
+          if (stateBody && typeof stateBody === 'object' && !Array.isArray(stateBody) && stateBody.connected === false) {
+            clearStaleLocalSession(
+              'Your cloud session expired (for example after a server restart). Reconnect your AWS account to resume live monitoring.'
+            )
+            return
+          }
+        }
+      } catch {
+        // Ignore pre-check transport failures and fall through to normal error/stale handling
+      }
+
       // Preserve existing ready statuses during background sync so UI doesn't flicker
       const currentSources = get().dataSources
       const initialSources: DataSourceCoverage = { ...currentSources }
@@ -588,6 +636,7 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
 
       set({ syncing: true, dataError: '', dataSources: initialSources })
 
+      let sessionExpired = false
       const fetchLive = async (url: string, timeoutMs = 25000) => {
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -598,6 +647,9 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
             headers: sid ? { [SESSION_HEADER_NAME]: sid } : undefined,
           })
           const responseBody = await res.json().catch(() => ({}))
+          if (res.status === 401) {
+            sessionExpired = true
+          }
           if (!res.ok) {
             throw new Error(responseBody?.detail || `Live data request failed (${res.status})`)
           }
@@ -636,6 +688,14 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
             return []
           })
         ) as Record<string, any>
+
+        // If the backend session expired mid-flight (401), reset cleanly to avoid repeat 401 polling storms
+        if (sessionExpired && Object.keys(resolved).length === 0) {
+          clearStaleLocalSession(
+            'Your cloud session expired (for example after a server restart). Reconnect your AWS account to resume live monitoring.'
+          )
+          return
+        }
 
         const failed = results
           .map((result, index) => ({ result, key: Object.keys(requests)[index] }))
