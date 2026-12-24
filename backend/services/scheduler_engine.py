@@ -48,6 +48,8 @@ class SchedulerEngine:
         self._memory_jobs: List[Dict[str, Any]] = []
         # Non-serialized boto3 sessions keyed by job ID so Slack actions use the caller's AWS session
         self._job_sessions: Dict[str, Any] = {}
+        # Active daemon timers for exact grace-period auto-shutdown execution
+        self._grace_timers: Dict[str, Any] = {}
         # Strictly realtime: no hardcoded demo schedules seeded
 
     # -------------------------------------------------------------
@@ -158,7 +160,7 @@ class SchedulerEngine:
                     db_jobs = (
                         session.query(ScheduledJob)
                         .filter(ScheduledJob.instance_id != "i-0a1b2c3d4e5f60718")
-                        .order_by(ScheduledJob.scheduled_at.desc())
+                        .order_by(ScheduledJob.created_at.desc(), ScheduledJob.scheduled_at.desc())
                         .limit(limit)
                         .all()
                     )
@@ -176,7 +178,7 @@ class SchedulerEngine:
 
         sorted_all = sorted(
             by_id.values(),
-            key=lambda x: x.get("scheduled_at", "") or x.get("created_at", ""),
+            key=lambda x: x.get("created_at", "") or x.get("scheduled_at", ""),
             reverse=True,
         )
         return sorted_all[:limit]
@@ -487,6 +489,12 @@ class SchedulerEngine:
         instance_id = target_job.get("instance_id")
 
         if override_upper in ["KEEP_RUNNING", "OVERRIDE"]:
+            old_timer = self._grace_timers.pop(target_job.get("id"), None)
+            if old_timer:
+                try:
+                    old_timer.cancel()
+                except Exception:
+                    pass
             target_job["status"] = "OVERRIDDEN"
             until_time = datetime.now(timezone.utc) + timedelta(hours=extension_hours)
             target_job["reason"] = f"Overridden by developer: Keep running for {extension_hours}h (until {until_time.strftime('%H:%M UTC')})"
@@ -496,6 +504,12 @@ class SchedulerEngine:
             # Clear/override all other duplicate NOTIFYING alerts for this instance
             for other in self._memory_jobs:
                 if other.get("instance_id") == instance_id and other.get("status") == "NOTIFYING":
+                    ot = self._grace_timers.pop(other.get("id"), None)
+                    if ot:
+                        try:
+                            ot.cancel()
+                        except Exception:
+                            pass
                     other["status"] = "OVERRIDDEN"
                     self._record_job(other)
 
@@ -506,6 +520,12 @@ class SchedulerEngine:
             }
 
         elif override_upper in ["STOP_NOW", "IMMEDIATE"]:
+            old_timer = self._grace_timers.pop(target_job.get("id"), None)
+            if old_timer:
+                try:
+                    old_timer.cancel()
+                except Exception:
+                    pass
             target_job["status"] = "PENDING"
             target_job["reason"] = "Developer bypassed grace period: Stop requested immediately"
             self._record_job(target_job)
@@ -513,6 +533,12 @@ class SchedulerEngine:
             # Clear other duplicate NOTIFYING alerts for this instance
             for other in self._memory_jobs:
                 if other.get("id") != target_job.get("id") and other.get("instance_id") == instance_id and other.get("status") == "NOTIFYING":
+                    ot = self._grace_timers.pop(other.get("id"), None)
+                    if ot:
+                        try:
+                            ot.cancel()
+                        except Exception:
+                            pass
                     other["status"] = "CANCELLED"
                     self._record_job(other)
 
@@ -524,6 +550,87 @@ class SchedulerEngine:
 
         else:
             raise ValueError(f"Unknown override type '{override_type}'")
+
+    def arm_grace_expiry_timer(
+        self,
+        job: Dict[str, Any],
+        delay_seconds: float,
+        webhook_url: Optional[str] = None,
+        channel: Optional[str] = None,
+    ):
+        """Arms an exact daemon timer to auto-stop an instance when its grace period expires."""
+        import threading
+
+        job_id = job.get("id")
+        if not job_id:
+            return
+        old_timer = self._grace_timers.pop(job_id, None)
+        if old_timer:
+            try:
+                old_timer.cancel()
+            except Exception:
+                pass
+
+        def _fire():
+            self._grace_timers.pop(job_id, None)
+            target = next((j for j in self._memory_jobs if j.get("id") == job_id), None)
+            if not target or target.get("status") != "NOTIFYING":
+                return
+            j_details = target.get("execution_details") or {}
+            grace_mins = j_details.get("grace_period_minutes", 1)
+            job_dry_run = bool(j_details.get("dry_run", True))
+            job_session = self._job_sessions.get(job_id)
+            target["status"] = "PENDING"
+            target["reason"] = (
+                f"{grace_mins}-minute grace period expired with no override. "
+                f"Executing {'simulated test-run' if job_dry_run else 'LIVE'} auto-shutdown."
+            )
+            self._record_job(target)
+            try:
+                processed = asyncio.run(
+                    self.process_job(
+                        target,
+                        session=job_session,
+                        tags=j_details.get("tags"),
+                        dry_run=job_dry_run,
+                        region=j_details.get("region"),
+                    )
+                )
+            except Exception as exc:
+                logger.error(f"Grace expiry auto-shutdown failed for {job_id}: {exc}")
+                return
+
+            # Post follow-up confirmation to Slack
+            try:
+                try:
+                    from services.notification_engine import notification_engine
+                except ImportError:
+                    from backend.services.notification_engine import notification_engine
+                inst_id = processed.get("instance_id", "unknown")
+                exec_res = (processed.get("execution_details") or {}).get("executor_result") or {}
+                msg_detail = exec_res.get("message") or processed.get("blocked_reason") or processed.get("reason")
+                mode_tag = "TEST RUN (Dry-Run)" if job_dry_run else "LIVE SHUTDOWN"
+                status_icon = "✅" if processed.get("status") == "SUCCESS" else "⚠️"
+                text = (
+                    f"{status_icon} *[{mode_tag}]* Auto-shutdown finished for `{inst_id}` "
+                    f"(Status: *{processed.get('status')}*) — {msg_detail}"
+                )
+                cfg = notification_engine.get_config()
+                wh = webhook_url or cfg.get("slack_webhook_url")
+                tok = cfg.get("slack_bot_token")
+                ch = channel or cfg.get("slack_channel", "all-average")
+                payload = {"text": text}
+                if wh:
+                    notification_engine.dispatch_webhook(wh, payload)
+                elif tok and ch:
+                    notification_engine.dispatch_slack_api(tok, ch, payload)
+            except Exception as notify_err:
+                logger.debug(f"Grace expiry Slack confirmation note: {notify_err}")
+
+        timer = threading.Timer(max(1.0, float(delay_seconds)), _fire)
+        timer.daemon = True
+        self._grace_timers[job_id] = timer
+        timer.start()
 
     # -------------------------------------------------------------
     # Asynchronous Loop Worker

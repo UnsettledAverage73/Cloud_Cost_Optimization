@@ -251,6 +251,7 @@ def test_one_minute_idle_test_run_and_slack_off_button(client):
         "metrics": {"cpu_utilization_avg": 1.2, "network_kbps": 0.2},
     })
 
+    job_id = None
     try:
         # 1. Trigger 1-minute <5% idle scan in test run (dry_run=True)
         res = client.post("/api/v2/notifications/scan-idle-cpu-and-alert", json={
@@ -269,6 +270,7 @@ def test_one_minute_idle_test_run_and_slack_off_button(client):
         assert data["window_minutes"] == 1
         assert data["grace_period_minutes"] == 1
         assert data["job_id"]
+        job_id = data["job_id"]
         assert data["stop_now_url"]
         assert data["keep_running_url"]
 
@@ -314,5 +316,90 @@ def test_one_minute_idle_test_run_and_slack_off_button(client):
         assert updated["execution_details"]["executor_result"]["dry_run"] is True
         assert updated["execution_details"]["executor_result"]["status"] == "DRY_RUN_PASSED"
     finally:
+        if job_id:
+            t = scheduler_engine._grace_timers.pop(job_id, None)
+            if t:
+                t.cancel()
+        db["nodes"] = [n for n in db.get("nodes", []) if n.get("instance_id") != test_id]
+        idle_workload_detector.reset_cooldown(test_id)
+
+
+def test_live_auto_shutdown_calls_ec2_stop_and_cancels_timer(client):
+    """Validates dry_run=False arms auto-stop timer, formats LIVE Slack card, cancels timer on click, and invokes real ec2:StopInstances."""
+    from unittest.mock import MagicMock
+    from urllib.parse import urlparse, parse_qs
+    from microservices.shared_state import _db
+
+    db = _db()
+    test_id = "i-test-live-stop-001"
+    db.setdefault("nodes", []).append({
+        "instance_id": test_id,
+        "name": "Live Stop Target",
+        "state": "running",
+        "region": "ap-south-1",
+        "type": "t3.micro",
+        "instance_type": "t3.micro",
+        "cost": 7.60,
+        "tags": {"Environment": "dev"},
+        "metrics": {"cpu_utilization_avg": 0.9, "network_kbps": 0.1},
+    })
+
+    mock_ec2 = MagicMock()
+    mock_ec2.describe_instances.return_value = {
+        "Reservations": [{
+            "Instances": [{
+                "InstanceId": test_id,
+                "State": {"Name": "running"},
+                "InstanceType": "t3.micro",
+                "BlockDeviceMappings": [],
+            }]
+        }]
+    }
+    mock_ec2.describe_snapshots.return_value = {"Snapshots": []}
+    mock_ec2.stop_instances.return_value = {
+        "StoppingInstances": [{"InstanceId": test_id, "CurrentState": {"Name": "stopping"}}]
+    }
+    mock_ssm = MagicMock()
+    mock_ssm.describe_sessions.return_value = {"Sessions": []}
+    mock_session = MagicMock()
+    mock_session.client.side_effect = lambda svc, region_name=None: mock_ec2 if svc == "ec2" else mock_ssm
+
+    job_id = None
+    try:
+        res = client.post("/api/v2/notifications/scan-idle-cpu-and-alert", json={
+            "instance_id": test_id,
+            "window_minutes": 1,
+            "cpu_threshold_percent": 5.0,
+            "grace_period_minutes": 1,
+            "dry_run": False,
+            "reset_cooldown": True,
+        })
+        assert res.status_code == 200
+        data = res.json()
+        assert data["dry_run"] is False
+        assert data["auto_stop_armed"] is True
+        job_id = data["job_id"]
+        assert job_id in scheduler_engine._grace_timers
+        scheduler_engine._job_sessions[job_id] = mock_session
+
+        # Verify LIVE card wording and URL flag
+        parsed = urlparse(data["stop_now_url"])
+        qs = parse_qs(parsed.query)
+        assert qs["dry_run"][0] == "false"
+
+        # Clicking Turn Off Now (LIVE) cancels timer and calls ec2.stop_instances
+        click_res = client.get(f"{parsed.path}?{parsed.query}")
+        assert click_res.status_code == 200
+        assert "LIVE SHUTDOWN" in click_res.text
+        assert "SUCCESS" in click_res.text
+        assert job_id not in scheduler_engine._grace_timers
+        mock_ec2.stop_instances.assert_called_once_with(InstanceIds=[test_id])
+        mock_session.client.assert_any_call("ec2", region_name="ap-south-1")
+    finally:
+        if job_id:
+            t = scheduler_engine._grace_timers.pop(job_id, None)
+            if t:
+                t.cancel()
+            scheduler_engine._job_sessions.pop(job_id, None)
         db["nodes"] = [n for n in db.get("nodes", []) if n.get("instance_id") != test_id]
         idle_workload_detector.reset_cooldown(test_id)

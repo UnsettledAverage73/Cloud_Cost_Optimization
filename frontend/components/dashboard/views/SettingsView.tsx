@@ -218,16 +218,24 @@ export function SettingsView({
   }
 
   const [triggeringIdle, setTriggeringIdle] = useState(false)
-  const [idleTestRun, setIdleTestRun] = useState(true)
+  const [idleTestRun, setIdleTestRun] = useState(false)
 
   const triggerIdleAlert = async (overrideOpts?: { window_minutes?: number; grace_period_minutes?: number; dry_run?: boolean; reset_cooldown?: boolean }) => {
-    setTriggeringIdle(true)
-    setTestFeedback(null)
     const winMins = overrideOpts?.window_minutes ?? Number(alertRules.idle_evaluation_window_minutes || 120)
     const cpuThresh = Number(alertRules.idle_cpu_threshold_percent || 5.0)
     const netThresh = Number(alertRules.idle_network_threshold_kbps || 10.0)
     const graceMins = overrideOpts?.grace_period_minutes ?? Number(alertRules.grace_period_minutes || 10)
     const dryRun = overrideOpts?.dry_run ?? idleTestRun
+
+    if (!dryRun && typeof window !== 'undefined') {
+      const ok = window.confirm(
+        `LIVE AUTO-SHUTDOWN: Any running non-prod EC2 instance below ${cpuThresh}% CPU (${winMins}m window) will enter a ${graceMins}m grace period, send a Slack alert, and automatically STOP via ec2:StopInstances if not kept running. Continue?`
+      )
+      if (!ok) return
+    }
+
+    setTriggeringIdle(true)
+    setTestFeedback(null)
     try {
       const res = await fetch(apiUrl('/api/v2/notifications/scan-idle-cpu-and-alert'), {
         method: 'POST',
@@ -623,13 +631,24 @@ export function SettingsView({
               <Button
                 variant="outline"
                 size="sm"
-                className="border-amber-500/40 bg-card text-xs hover:bg-muted text-foreground font-semibold"
+                className="border-red-500/40 bg-card text-xs hover:bg-red-500/10 text-foreground font-semibold"
+                onClick={() => triggerIdleAlert({ window_minutes: 1, grace_period_minutes: 1, dry_run: false, reset_cooldown: true })}
+                disabled={triggeringIdle}
+                title="Run a 1-minute <5% CPU idle scan in LIVE mode — sends Slack alert and auto-stops the EC2 instance"
+              >
+                {triggeringIdle ? <Loader2 className="mr-1 size-3 animate-spin" /> : <Zap className="mr-1 size-3 text-red-500" />}
+                Run 1m Auto-Shutdown (LIVE)
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-amber-500/40 bg-card text-xs hover:bg-muted text-foreground font-medium"
                 onClick={() => triggerIdleAlert({ window_minutes: 1, grace_period_minutes: 1, dry_run: true, reset_cooldown: true })}
                 disabled={triggeringIdle}
                 title="Run a 1-minute <5% CPU idle test in safe dry-run mode and send Slack grace-period buttons"
               >
                 {triggeringIdle ? <Loader2 className="mr-1 size-3 animate-spin" /> : <Zap className="mr-1 size-3 text-amber-500" />}
-                Run 1m Idle Test (Dry-Run)
+                Run 1m Test (Dry-Run)
               </Button>
               <Button
                 variant="outline"

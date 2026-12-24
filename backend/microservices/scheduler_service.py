@@ -114,6 +114,23 @@ async def trigger_schedule_override(
         res["execution_status"] = job_status
         res["execution_message"] = exec_summary
 
+        # Post instant confirmation back to Slack when operator clicks Turn Off Now
+        try:
+            try:
+                from services.notification_engine import notification_engine
+            except ImportError:
+                from backend.services.notification_engine import notification_engine
+            mode_tag = "TEST RUN (Dry-Run)" if effective_dry_run else "LIVE SHUTDOWN"
+            status_icon = "✅" if job_status == "SUCCESS" else "⚠️"
+            cfg = notification_engine.get_config()
+            msg = {"text": f"{status_icon} *[{mode_tag}]* Turn Off clicked for `{instance_id}` — Status: *{job_status}* — {exec_summary}"}
+            if cfg.get("slack_webhook_url"):
+                notification_engine.dispatch_webhook(cfg["slack_webhook_url"], msg)
+            elif cfg.get("slack_bot_token") and cfg.get("slack_channel"):
+                notification_engine.dispatch_slack_api(cfg["slack_bot_token"], cfg["slack_channel"], msg)
+        except Exception:
+            pass
+
     if job_id:
         try:
             environment_scheduler.create_override(

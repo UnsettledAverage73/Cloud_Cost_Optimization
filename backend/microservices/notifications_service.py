@@ -242,7 +242,14 @@ async def scan_idle_cpu_and_alert(payload: Optional[dict] = None):
     cpu_thresh = float(raw_cpu) if raw_cpu is not None else None
     net_thresh = float(payload["network_threshold_kbps"]) if payload.get("network_threshold_kbps") is not None else None
     grace_mins = int(payload["grace_period_minutes"]) if payload.get("grace_period_minutes") is not None else None
-    dry_run = bool(payload.get("dry_run", True))
+    if payload.get("dry_run") is not None:
+        dry_run = bool(payload["dry_run"])
+    else:
+        try:
+            from core.config import settings
+            dry_run = not settings.enable_live_scheduling
+        except Exception:
+            dry_run = False
     target_instance_id = payload.get("instance_id") or payload.get("target_instance_id")
     reset_cooldown = bool(payload.get("reset_cooldown", False))
     webhook_url = payload.get("webhook_url") or None
@@ -285,6 +292,7 @@ async def scan_idle_cpu_and_alert(payload: Optional[dict] = None):
         "cpu_threshold_percent": first.get("cpu_threshold", cpu_thresh),
         "grace_period_minutes": first.get("grace_period_minutes", grace_mins),
         "expires_at": first.get("expires_at"),
+        "auto_stop_armed": bool(first.get("auto_stop_armed", False)),
         "stop_now_url": urls.get("stop_now_url"),
         "keep_running_url": urls.get("keep_running_url"),
         "reason": first.get("reason"),

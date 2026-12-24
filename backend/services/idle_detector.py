@@ -350,11 +350,12 @@ class IdleWorkloadDetector:
         network_kbps_threshold: Optional[float] = None,
         grace_minutes: Optional[int] = None,
         auto_dispatch_slack: bool = True,
-        dry_run: bool = True,
+        dry_run: bool = False,
         target_instance_id: Optional[str] = None,
         reset_cooldown: bool = False,
         webhook_url: Optional[str] = None,
         channel: Optional[str] = None,
+        arm_grace_timer: Optional[bool] = None,
     ) -> List[Dict[str, Any]]:
         """
         Scans all discovered compute instances in parallel (or a single target_instance_id).
@@ -468,6 +469,17 @@ class IdleWorkloadDetector:
                 dry_run=bool(dry_run),
             )
 
+            # Arm exact daemon timer when auto-stop on expiry is enabled
+            auto_stop_enabled = bool(rules.get("auto_stop_on_grace_expiry", True))
+            should_arm = auto_stop_enabled and (auto_dispatch_slack if arm_grace_timer is None else bool(arm_grace_timer))
+            if should_arm:
+                scheduler_engine.arm_grace_expiry_timer(
+                    job=job,
+                    delay_seconds=grace_mins * 60.0,
+                    webhook_url=webhook_url,
+                    channel=channel,
+                )
+
             # 2. Dispatch Interactive Slack Block Kit alert
             slack_dispatched = False
             if auto_dispatch_slack:
@@ -502,6 +514,7 @@ class IdleWorkloadDetector:
                 "job_id": job["id"],
                 "dry_run": bool(dry_run),
                 "expires_at": expires_at,
+                "auto_stop_armed": should_arm,
                 "grace_period_minutes": grace_mins,
                 "override_urls": override_urls,
                 "slack_dispatched": slack_dispatched
