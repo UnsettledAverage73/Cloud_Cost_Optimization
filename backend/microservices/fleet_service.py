@@ -26,6 +26,7 @@ try:
         _refresh_live_aws_state, _save_active_credentials,
         _saved_credentials, _public_connection_record, _build_aws_session,
         _build_session_from_credentials, _is_permission_denied, _set_connection_mode,
+        clear_session_credentials,
         AWS_CLIENT_CONFIG, connected_accounts, active_credentials,
         is_demo_mode, get_realtime_store
     )
@@ -50,6 +51,7 @@ except ImportError:
         _refresh_live_aws_state, _save_active_credentials,
         _saved_credentials, _public_connection_record, _build_aws_session,
         _build_session_from_credentials, _is_permission_denied, _set_connection_mode,
+        clear_session_credentials,
         AWS_CLIENT_CONFIG, connected_accounts, active_credentials,
         is_demo_mode, get_realtime_store
     )
@@ -79,6 +81,17 @@ router = APIRouter(tags=["Fleet & Multi-Cloud Ingestion Microservice"])
 @router.get("/api/v1/connect-cloud/state")
 async def get_connect_state():
     return _connection_state()
+
+
+@router.post("/api/v1/connect-cloud/disconnect")
+async def disconnect_cloud_session():
+    """Clears connected cloud credentials and cached inventory for the caller's browser session."""
+    clear_session_credentials()
+    return {
+        "status": "success",
+        "message": "Disconnected cloud account for this session.",
+        "connection": _connection_state(),
+    }
 
 
 @router.post("/api/v1/connect-cloud/switch")
@@ -391,7 +404,11 @@ async def enable_demo_mode():
         from data.cloud_simulator import CloudSimulator
     except ImportError:
         from backend.data.cloud_simulator import CloudSimulator
-    shared_state.is_demo_mode = True
+    bucket = shared_state._active_bucket()
+    if bucket is not None:
+        bucket["is_demo_mode"] = True
+    else:
+        shared_state.is_demo_mode = True
     simulated_env = CloudSimulator.generate_full_environment()
     _db().update(simulated_env)
     return {
@@ -404,7 +421,11 @@ async def enable_demo_mode():
 @router.post("/api/v1/demo/disable")
 async def disable_demo_mode():
     from microservices import shared_state
-    shared_state.is_demo_mode = False
+    bucket = shared_state._active_bucket()
+    if bucket is not None:
+        bucket["is_demo_mode"] = False
+    else:
+        shared_state.is_demo_mode = False
     return {"status": "success", "demo_mode": False}
 
 

@@ -14,14 +14,19 @@ from starlette.responses import Response
 try:
     from core.metrics import record_request_metric, ACTIVE_REQUESTS
     from core.logging import correlation_id_ctx
+    from core.session_ctx import current_session_id, is_http_request, sanitize_session_id
 except ImportError:
     try:
         from backend.core.metrics import record_request_metric, ACTIVE_REQUESTS
         from backend.core.logging import correlation_id_ctx
+        from backend.core.session_ctx import current_session_id, is_http_request, sanitize_session_id
     except ImportError:
         record_request_metric = None
         ACTIVE_REQUESTS = None
         correlation_id_ctx = None
+        current_session_id = None
+        is_http_request = None
+        sanitize_session_id = lambda x: None
 
 logger = logging.getLogger("cloudpulse.sre.middleware")
 
@@ -39,6 +44,14 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
         request.state.request_id = request_id
         if correlation_id_ctx:
             correlation_id_ctx.set(request_id)
+
+        raw_session = (
+            request.headers.get("X-CloudPulse-Session")
+            or request.cookies.get("cloudpulse_session_id")
+        )
+        sid = sanitize_session_id(raw_session)
+        sid_token = current_session_id.set(sid) if current_session_id is not None else None
+        http_token = is_http_request.set(True) if is_http_request is not None else None
 
         if ACTIVE_REQUESTS:
             ACTIVE_REQUESTS.inc()
@@ -65,5 +78,9 @@ class CorrelationIdMiddleware(BaseHTTPMiddleware):
 
             return response
         finally:
+            if sid_token is not None and current_session_id is not None:
+                current_session_id.reset(sid_token)
+            if http_token is not None and is_http_request is not None:
+                is_http_request.reset(http_token)
             if ACTIVE_REQUESTS:
                 ACTIVE_REQUESTS.dec()

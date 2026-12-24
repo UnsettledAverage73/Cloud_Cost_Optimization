@@ -9,6 +9,8 @@ import sys
 import json
 import time
 import inspect
+import threading
+import copy
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Dict, Any, List, Optional, Union
@@ -54,6 +56,128 @@ revoked_security_groups: set = set()
 _last_live_refresh_time: float = 0.0
 LIVE_CACHE_TTL_SECONDS: float = 180.0
 
+# Per-browser/per-device isolated session buckets (prevents cross-device account leaks)
+_SESSION_LOCK = threading.Lock()
+_SESSION_TTL_SECONDS: float = 86400.0
+_MAX_SESSION_BUCKETS: int = 500
+_session_buckets: Dict[str, Dict[str, Any]] = {}
+
+
+def _get_session_ctx():
+    try:
+        from core.session_ctx import current_session_id, is_http_request, is_production_runtime
+    except ImportError:
+        from backend.core.session_ctx import current_session_id, is_http_request, is_production_runtime
+    return current_session_id, is_http_request, is_production_runtime
+
+
+def _new_empty_store() -> Dict[str, Any]:
+    return copy.deepcopy({
+        "nodes": [],
+        "ebs_volumes": [],
+        "ebs_snapshots": [],
+        "s3_buckets": [],
+        "rds_instances": [],
+        "rds_clusters": [],
+        "rds_manual_snapshots": [],
+        "elastic_ips": [],
+        "nat_gateways": [],
+        "vpc_endpoints": [],
+        "network_interfaces": [],
+        "load_balancers": [],
+        "security_groups": [],
+        "amis": [],
+        "cloudwatch_log_groups": [],
+        "daily_spend": [],
+        "service_breakdown": [],
+        "summary": {
+            "monthly_spend": 0.0,
+            "total_nodes": 0,
+            "running_nodes": 0,
+            "stopped_nodes": 0,
+            "wasted_monthly_spend": 0.0,
+            "critical_security_risks": 0,
+            "last_synced": None,
+        },
+        "applied_optimizations": [],
+        "telemetry": [],
+        "metadata": {
+            "region": "us-east-1",
+            "timestamp": None,
+            "organization": "CloudPulse Realtime",
+        },
+    })
+
+
+def _new_session_bucket() -> Dict[str, Any]:
+    return {
+        "active_credential": None,
+        "connected_accounts": [],
+        "revoked_security_groups": set(),
+        "last_live_refresh_time": 0.0,
+        "last_live_error": "",
+        "is_demo_mode": False,
+        "store": _new_empty_store(),
+        "last_seen": time.time(),
+    }
+
+
+def _active_bucket() -> Optional[Dict[str, Any]]:
+    """
+    Returns an isolated session bucket for browser HTTP clients so accounts never leak across devices.
+    Returns None for local non-HTTP Python/CLI/test calls (preserving legacy 'default' behavior).
+    """
+    sid_ctx, http_ctx, is_prod_fn = _get_session_ctx()
+    sid = sid_ctx.get()
+    if sid:
+        now = time.time()
+        with _SESSION_LOCK:
+            # Periodic TTL eviction
+            if len(_session_buckets) > _MAX_SESSION_BUCKETS:
+                stale = [k for k, v in _session_buckets.items() if now - v.get("last_seen", 0) > _SESSION_TTL_SECONDS]
+                for k in stale:
+                    _session_buckets.pop(k, None)
+                if len(_session_buckets) > _MAX_SESSION_BUCKETS:
+                    oldest_key = min(_session_buckets, key=lambda k: _session_buckets[k].get("last_seen", 0))
+                    _session_buckets.pop(oldest_key, None)
+
+            bucket = _session_buckets.get(sid)
+            if bucket is None:
+                bucket = _new_session_bucket()
+                _session_buckets[sid] = bucket
+            else:
+                bucket["last_seen"] = now
+            return bucket
+
+    # On production/Render, an HTTP request without a session header gets a blank ephemeral bucket
+    # so it can NEVER view or mutate another visitor's global 'default' AWS account.
+    if http_ctx.get() and is_prod_fn():
+        return _new_session_bucket()
+    return None
+
+
+def clear_session_credentials():
+    """Clears connected credentials and inventory for the current session (or default in non-session mode)."""
+    global _last_live_refresh_time, last_live_error, is_demo_mode
+    bucket = _active_bucket()
+    if bucket is not None:
+        bucket["active_credential"] = None
+        bucket["connected_accounts"].clear()
+        bucket["revoked_security_groups"].clear()
+        bucket["last_live_refresh_time"] = 0.0
+        bucket["last_live_error"] = ""
+        bucket["is_demo_mode"] = False
+        bucket["store"] = _new_empty_store()
+        return
+
+    active_credentials.pop("default", None)
+    connected_accounts.clear()
+    revoked_security_groups.clear()
+    _last_live_refresh_time = 0.0
+    last_live_error = ""
+    is_demo_mode = False
+    _persist_state()
+
 AWS_CLIENT_CONFIG = Config(
     connect_timeout=3,
     read_timeout=8,
@@ -74,6 +198,9 @@ role_manager = CrossAccountRoleManager()
 
 
 def _db() -> Dict[str, Any]:
+    bucket = _active_bucket()
+    if bucket is not None:
+        return bucket["store"]
     return get_realtime_store()
 
 
@@ -196,6 +323,18 @@ def _public_connection_record(payload: dict) -> dict:
 
 
 def _set_connection_mode(access_mode: str, warning: Optional[str] = None):
+    bucket = _active_bucket()
+    if bucket is not None:
+        creds = bucket.get("active_credential")
+        if not creds:
+            return
+        creds["access_mode"] = access_mode
+        if warning:
+            creds["warning"] = warning
+        else:
+            creds.pop("warning", None)
+        return
+
     if not active_credentials.get("default"):
         return
     active_credentials["default"]["access_mode"] = access_mode
@@ -241,14 +380,20 @@ def _save_active_credentials(
         "secret_key_present": bool((credentials.secret_key or "").strip()),
         "session_token_present": bool((credentials.session_token or "").strip()),
     }
-    active_credentials["default"] = profile
+    bucket = _active_bucket()
+    target_accounts = bucket["connected_accounts"] if bucket is not None else connected_accounts
+    if bucket is not None:
+        bucket["active_credential"] = profile
+        bucket["is_demo_mode"] = False
+    else:
+        active_credentials["default"] = profile
 
     profile_key = _connection_signature(profile)
 
     existing_index = next(
         (
             idx
-            for idx, item in enumerate(connected_accounts)
+            for idx, item in enumerate(target_accounts)
             if _connection_signature(item) == profile_key
         ),
         None,
@@ -261,25 +406,35 @@ def _save_active_credentials(
     }
 
     if existing_index is not None:
-        for idx, item in enumerate(connected_accounts):
+        for idx, item in enumerate(target_accounts):
             item["active"] = idx == existing_index
-        connected_accounts[existing_index] = {**connected_accounts[existing_index], **connected_record}
+        target_accounts[existing_index] = {**target_accounts[existing_index], **connected_record}
     else:
-        for item in connected_accounts:
+        for item in target_accounts:
             item["active"] = False
-        connected_accounts.append(connected_record)
+        target_accounts.append(connected_record)
 
-    _last_live_refresh_time = 0.0
-    _persist_state()
+    if bucket is not None:
+        bucket["last_live_refresh_time"] = 0.0
+    else:
+        _last_live_refresh_time = 0.0
+        _persist_state()
 
 
 def _saved_credentials() -> Optional[Dict[str, Any]]:
+    bucket = _active_bucket()
+    if bucket is not None:
+        return bucket.get("active_credential")
     return active_credentials.get("default")
 
 
 def _connection_state() -> Dict[str, Any]:
     global is_demo_mode
-    if is_demo_mode:
+    bucket = _active_bucket()
+    accounts_list = bucket["connected_accounts"] if bucket is not None else connected_accounts
+    demo_active = bucket["is_demo_mode"] if bucket is not None else is_demo_mode
+
+    if demo_active:
         return {
             "connected": True,
             "provider": "AWS (Simulation Demo)",
@@ -289,7 +444,7 @@ def _connection_state() -> Dict[str, Any]:
             "role_arn": "arn:aws:iam::123456789012:role/FinOpsDemoRole",
             "access_mode": "demo",
             "warning": None,
-            "connected_accounts": [_public_connection_record(item) for item in connected_accounts],
+            "connected_accounts": [_public_connection_record(item) for item in accounts_list],
         }
     creds = _saved_credentials()
     if not creds:
@@ -300,7 +455,7 @@ def _connection_state() -> Dict[str, Any]:
             "region": None,
             "access_mode": None,
             "warning": None,
-            "connected_accounts": [_public_connection_record(item) for item in connected_accounts],
+            "connected_accounts": [_public_connection_record(item) for item in accounts_list],
         }
     public_creds = _public_connection_record(creds)
     return {
@@ -326,7 +481,7 @@ def _connection_state() -> Dict[str, Any]:
         "session_token_present": public_creds.get("session_token_present"),
         "access_mode": creds.get("access_mode", "live"),
         "warning": creds.get("warning"),
-        "connected_accounts": [_public_connection_record(item) for item in connected_accounts],
+        "connected_accounts": [_public_connection_record(item) for item in accounts_list],
     }
 
 
@@ -419,13 +574,21 @@ def _build_session_from_credentials(creds: Optional[Dict[str, Any]]) -> Optional
 
 def _build_aws_session() -> Optional[boto3.Session]:
     global last_live_error
+    bucket = _active_bucket()
     creds = _saved_credentials()
     if creds and (creds.get("provider") or "").upper() == "AWS":
         try:
             return _build_session_from_credentials(creds)
         except Exception as exc:
-            last_live_error = str(exc)
+            if bucket is not None:
+                bucket["last_live_error"] = str(exc)
+            else:
+                last_live_error = str(exc)
             return None
+
+    # Isolated browser sessions must NEVER inherit server host env AWS credentials
+    if bucket is not None:
+        return None
 
     if os.environ.get("AWS_ACCESS_KEY_ID") and os.environ.get("AWS_SECRET_ACCESS_KEY"):
         return boto3.Session(
@@ -448,11 +611,13 @@ def _account_has_reconnect_material(match: dict) -> bool:
 
 def _activate_connected_account(selector: dict) -> dict:
     global _last_live_refresh_time
+    bucket = _active_bucket()
+    accounts_list = bucket["connected_accounts"] if bucket is not None else connected_accounts
     target_signature = _connection_signature(selector)
     match = next(
         (
             item
-            for item in connected_accounts
+            for item in accounts_list
             if _connection_signature(item) == target_signature
         ),
         None,
@@ -464,10 +629,10 @@ def _activate_connected_account(selector: dict) -> dict:
     if not _account_has_reconnect_material(match):
         raise HTTPException(status_code=400, detail="Saved account does not include credentials required to reconnect.")
 
-    for item in connected_accounts:
+    for item in accounts_list:
         item["active"] = _connection_signature(item) == target_signature
 
-    active_credentials["default"] = {
+    activated = {
         "provider": match.get("provider"),
         "account_name": match.get("account_name"),
         "auth_method": match.get("auth_method"),
@@ -492,8 +657,13 @@ def _activate_connected_account(selector: dict) -> dict:
         "secret_key_present": match.get("secret_key_present"),
         "session_token_present": match.get("session_token_present"),
     }
-    _last_live_refresh_time = 0.0
-    _persist_state()
+    if bucket is not None:
+        bucket["active_credential"] = activated
+        bucket["last_live_refresh_time"] = 0.0
+    else:
+        active_credentials["default"] = activated
+        _last_live_refresh_time = 0.0
+        _persist_state()
     return match
 
 
@@ -555,13 +725,19 @@ def _build_orchestrator(session: boto3.Session, region: str, saved: Dict[str, An
 def _refresh_live_aws_state(force: bool = False) -> bool:
     global last_live_error, _last_live_refresh_time
     now = time.time()
+    bucket = _active_bucket()
     db = _db()
-    if not force and (now - _last_live_refresh_time) < LIVE_CACHE_TTL_SECONDS and db.get("nodes"):
+    last_refresh = bucket["last_live_refresh_time"] if bucket is not None else _last_live_refresh_time
+    revoked_sgs = bucket["revoked_security_groups"] if bucket is not None else revoked_security_groups
+    if not force and (now - last_refresh) < LIVE_CACHE_TTL_SECONDS and db.get("nodes"):
         return True
 
     session = _build_aws_session()
     if not session:
-        if not last_live_error:
+        if bucket is not None:
+            if not bucket["last_live_error"]:
+                bucket["last_live_error"] = "No AWS session is configured."
+        elif not last_live_error:
             last_live_error = "No AWS session is configured."
         return False
 
@@ -585,7 +761,7 @@ def _refresh_live_aws_state(force: bool = False) -> bool:
         db["load_balancers"] = data.get("load_balancers", [])
         db["security_groups"] = data.get("security_groups", [])
         for sg in db["security_groups"]:
-            if sg.get("group_id") in revoked_security_groups:
+            if sg.get("group_id") in revoked_sgs:
                 sg["is_publicly_exposed"] = False
                 sg["exposed_ports"] = []
         db["amis"] = data.get("amis", [])
@@ -620,30 +796,45 @@ def _refresh_live_aws_state(force: bool = False) -> bool:
         db["metadata"]["free_tier_safe_mode"] = bool(saved.get("free_tier_safe_mode", True))
         db["metadata"]["include_all_regions"] = bool(saved.get("include_all_regions", True))
         db["metadata"]["enable_cost_explorer"] = bool(saved.get("enable_cost_explorer", False))
-        _last_live_refresh_time = time.time()
-        last_live_error = ""
+        if bucket is not None:
+            bucket["last_live_refresh_time"] = time.time()
+            bucket["last_live_error"] = ""
+        else:
+            _last_live_refresh_time = time.time()
+            last_live_error = ""
         return True
     except (ClientError, BotoCoreError) as error:
         if isinstance(error, ClientError):
             error_data = error.response.get("Error", {})
-            last_live_error = f"{error_data.get('Code', 'AWS error')}: {error_data.get('Message', str(error))}"
+            msg = f"{error_data.get('Code', 'AWS error')}: {error_data.get('Message', str(error))}"
         else:
-            last_live_error = f"{type(error).__name__}: {error}"
+            msg = f"{type(error).__name__}: {error}"
+        if bucket is not None:
+            bucket["last_live_error"] = msg
+        else:
+            last_live_error = msg
         return False
     except Exception as error:
-        last_live_error = f"{type(error).__name__}: {error}"
+        msg = f"{type(error).__name__}: {error}"
+        if bucket is not None:
+            bucket["last_live_error"] = msg
+        else:
+            last_live_error = msg
         return False
 
 
 def _ensure_live_aws_state():
-    if is_demo_mode:
+    bucket = _active_bucket()
+    demo_active = bucket["is_demo_mode"] if bucket is not None else is_demo_mode
+    if demo_active:
         return
     if not _build_aws_session():
         raise HTTPException(status_code=401, detail="Connect an AWS account before loading live data.")
     if not _refresh_live_aws_state():
-        if _is_permission_denied(last_live_error):
+        err_msg = bucket["last_live_error"] if bucket is not None else last_live_error
+        if _is_permission_denied(err_msg):
             return
-        raise HTTPException(status_code=502, detail=f"AWS data refresh failed: {last_live_error}")
+        raise HTTPException(status_code=502, detail=f"AWS data refresh failed: {err_msg}")
 
 
 def _node_volume_count(node: dict) -> int:

@@ -582,3 +582,105 @@ def test_on_demand_wakeup_db_before_app_and_ttl_auto_shutdown():
     status_reply = svc.handle_slack_command("status", user_name="bob", inventory=inv, dry_run=True)
     assert len(status_reply["active_wakeups"]) == 1
 
+
+# ---------------------------------------------------------------------------
+# Production CORS & Cross-Device Session Isolation
+# ---------------------------------------------------------------------------
+
+def test_render_cors_preflight_and_error_headers(monkeypatch):
+    from fastapi.testclient import TestClient
+    import main as main_mod
+    from core.rate_limiter import rate_limiter
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    client = TestClient(main_mod.app)
+    origin = "https://cloud-cost-optimization-frontend.onrender.com"
+
+    # 1. Preflight OPTIONS must succeed with ACAO header and never be rate-limited
+    pre = client.options(
+        "/api/v1/connect-cloud",
+        headers={
+            "Origin": origin,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type,x-cloudpulse-session",
+        },
+    )
+    assert pre.status_code == 200
+    assert pre.headers.get("access-control-allow-origin") == origin
+
+    # 2. Validation/client errors on connect-cloud still carry CORS headers
+    bad = client.post(
+        "/api/v1/connect-cloud",
+        headers={"Origin": origin, "X-CloudPulse-Session": "cp-test-cors-session-1"},
+        json={"provider": "AWS", "auth_method": "builder_id"},
+    )
+    assert bad.status_code == 400
+    assert bad.headers.get("access-control-allow-origin") == origin
+
+    # 3. Rate limit 429 must STILL carry CORS headers (CORSMiddleware is outermost)
+    orig_allowed = rate_limiter.is_allowed
+    try:
+        rate_limiter.is_allowed = lambda *a, **kw: (False, 0, 30)
+        limited = client.get("/api/v1/connect-cloud/state", headers={"Origin": origin})
+        assert limited.status_code == 429
+        assert limited.headers.get("access-control-allow-origin") == origin
+    finally:
+        rate_limiter.is_allowed = orig_allowed
+
+
+def test_cross_device_session_isolation(monkeypatch):
+    from fastapi.testclient import TestClient
+    from unittest.mock import patch
+    import main as main_mod
+    from microservices import shared_state
+
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    client = TestClient(main_mod.app)
+
+    sess_a = {"X-CloudPulse-Session": "cp-device-ashish-1111"}
+    sess_b = {"X-CloudPulse-Session": "cp-device-other-2222"}
+
+    # Device A connects AWS account "Ashish Ingle"
+    with patch("microservices.fleet_service._validate_aws_credentials_or_raise", return_value={"account_id": "111122223333", "caller_arn": "arn:aws:iam::111122223333:user/ashish", "user_id": "AIDA1"}):
+        with patch("microservices.fleet_service._refresh_live_aws_state", return_value=True):
+            resp = client.post(
+                "/api/v1/connect-cloud",
+                headers=sess_a,
+                json={
+                    "provider": "AWS",
+                    "account_name": "Ashish Ingle",
+                    "auth_method": "keys",
+                    "access_key": "AKIAFAKEKEY123456789",
+                    "secret_key": "fake-secret-value-not-real",
+                    "region": "us-east-1",
+                },
+            )
+    assert resp.status_code == 200
+    assert resp.json()["connection"]["account_name"] == "Ashish Ingle"
+
+    # Device A sees its own connected account
+    state_a = client.get("/api/v1/connect-cloud/state", headers=sess_a).json()
+    assert state_a["connected"] is True
+    assert state_a["account_name"] == "Ashish Ingle"
+
+    # Device B MUST NOT see Device A's connected account
+    state_b = client.get("/api/v1/connect-cloud/state", headers=sess_b).json()
+    assert state_b["connected"] is False
+    assert state_b["account_name"] is None
+    assert state_b["connected_accounts"] == []
+
+    # Production request with NO session header MUST NOT leak global default account either
+    state_anon = client.get("/api/v1/connect-cloud/state").json()
+    assert state_anon["connected"] is False
+    assert state_anon["connected_accounts"] == []
+
+    # Disconnecting Device A clears Device A server-side
+    disc = client.post("/api/v1/connect-cloud/disconnect", headers=sess_a)
+    assert disc.status_code == 200
+    assert client.get("/api/v1/connect-cloud/state", headers=sess_a).json()["connected"] is False
+
+    # Clean up test buckets
+    shared_state._session_buckets.pop("cp-device-ashish-1111", None)
+    shared_state._session_buckets.pop("cp-device-other-2222", None)
+
+

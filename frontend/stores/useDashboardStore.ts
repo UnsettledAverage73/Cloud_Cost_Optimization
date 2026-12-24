@@ -1,4 +1,6 @@
 import { create } from 'zustand'
+import { apiUrl } from '@/lib/formatters'
+import { getClientSessionId, SESSION_HEADER_NAME } from '@/lib/session'
 import type {
   SyncState,
   AccessMode,
@@ -341,6 +343,13 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
         try {
           window.localStorage.removeItem(CONNECTION_STORAGE_KEY)
         } catch {}
+        try {
+          const sid = getClientSessionId()
+          fetch(apiUrl('/api/v1/connect-cloud/disconnect'), {
+            method: 'POST',
+            headers: sid ? { [SESSION_HEADER_NAME]: sid } : undefined,
+          }).catch(() => {})
+        } catch {}
       }
       set({
         connectionState: { connected: false, status: 'disconnected', message: '', access_mode: null, warning: null },
@@ -518,7 +527,11 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
         const controller = new AbortController()
         const timer = setTimeout(() => controller.abort(), timeoutMs)
         try {
-          const res = await fetch(apiUrl(url), { signal: controller.signal })
+          const sid = typeof window !== 'undefined' ? getClientSessionId() : ''
+          const res = await fetch(apiUrl(url), {
+            signal: controller.signal,
+            headers: sid ? { [SESSION_HEADER_NAME]: sid } : undefined,
+          })
           const responseBody = await res.json().catch(() => ({}))
           if (!res.ok) {
             throw new Error(responseBody?.detail || `Live data request failed (${res.status})`)

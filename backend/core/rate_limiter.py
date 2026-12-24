@@ -110,6 +110,9 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             self.enabled = os.getenv("RATE_LIMIT_ENABLED", "true").lower() in ("true", "1", "yes")
 
     async def dispatch(self, request: Request, call_next) -> Response:
+        if request.method == "OPTIONS":
+            return await call_next(request)
+
         if not self.enabled:
             return await call_next(request)
 

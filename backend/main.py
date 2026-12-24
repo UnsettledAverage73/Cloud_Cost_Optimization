@@ -155,35 +155,70 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+import re as _re
+
 # Enable CORS with secure origins per W3C specification
+_DEFAULT_CORS_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "https://cloud-cost-optimization-frontend.onrender.com",
+    "https://cloud-cost-optimization.onrender.com",
+]
 _cors_origins_env = os.getenv("ALLOWED_ORIGINS", "")
-if _cors_origins_env:
-    _allowed_cors_origins = [orig.strip() for orig in _cors_origins_env.split(",") if orig.strip()]
-else:
-    _allowed_cors_origins = [
-        "http://localhost:3000",
-        "http://127.0.0.1:3000",
-        "https://cloud-cost-optimization-frontend.onrender.com",
-        "https://cloud-cost-optimization.onrender.com",
-    ]
+_env_cors_origins = [
+    orig.strip().strip("'\"").rstrip("/")
+    for orig in _cors_origins_env.split(",")
+    if orig.strip()
+]
+_allowed_cors_origins = list(dict.fromkeys(_DEFAULT_CORS_ORIGINS + _env_cors_origins))
+_ALLOWED_ORIGIN_REGEX = r"^https?://(localhost|127\.0\.0\.1)(:[0-9]+)?$|^https://[a-zA-Z0-9-]+\.onrender\.com$"
+_origin_regex_compiled = _re.compile(_ALLOWED_ORIGIN_REGEX)
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=_allowed_cors_origins,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1)(:[0-9]+)?$|^https://[a-zA-Z0-9-]+\.onrender\.com$",
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
-# 1. OWASP & Google Security Headers Middleware
+def _cors_headers_for_request(request: Request) -> Dict[str, str]:
+    origin = (request.headers.get("origin") or "").rstrip("/")
+    if not origin:
+        return {}
+    if origin in _allowed_cors_origins or _origin_regex_compiled.match(origin):
+        return {
+            "Access-Control-Allow-Origin": origin,
+            "Access-Control-Allow-Credentials": "true",
+            "Vary": "Origin",
+        }
+    return {}
+
+
+@app.exception_handler(Exception)
+async def global_unhandled_exception_handler(request: Request, exc: Exception):
+    """Ensures unhandled 500 errors return JSON WITH CORS headers rather than masking errors as CORS blocks."""
+    headers = _cors_headers_for_request(request)
+    return JSONResponse(
+        status_code=500,
+        content={"detail": f"Internal server error: {type(exc).__name__}: {exc}"},
+        headers=headers,
+    )
+
+
+# Middleware registration order in Starlette/FastAPI is LIFO (last added = outermost wrapper).
+# 1. Innermost: OWASP & Google Security Headers Middleware
 app.add_middleware(SecurityHeadersMiddleware)
 
 # 2. Production Sliding-Window Rate Limiter
 app.add_middleware(RateLimitMiddleware)
 
-# 3. Google SRE Correlation ID and Process Time Middleware
+# 3. Google SRE Correlation ID, Session Context & Process Time Middleware
 app.add_middleware(CorrelationIdMiddleware)
+
+# 4. Outermost: CORS Middleware — guarantees Access-Control-Allow-Origin on ALL responses (incl. 401/403/429/OPTIONS)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=_allowed_cors_origins,
+    allow_origin_regex=_ALLOWED_ORIGIN_REGEX,
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+    expose_headers=["X-Request-ID", "X-Process-Time", "X-RateLimit-Limit", "X-RateLimit-Remaining"],
+)
 
 # Mount SRE Health Probes (/healthz, /readyz, /metrics)
 app.include_router(health_router)
