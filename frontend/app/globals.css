@@ -5,9 +5,6 @@
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
-  --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-card: var(--card);
@@ -41,75 +38,71 @@
 }
 
 /* ==========================================================================
-   CLOUDPULSE DESIGN SYSTEM — Apple Minimalism × Render Dev Aesthetic
-   - Dark (Default): Obsidian #09090B base, #111114 / #18181B layered surfaces
-   - Borders: Ultra-thin hairline rgba(255,255,255,0.08)
-   - Accents: Emerald #10B981, Amber #F59E0B, Coral #EF4444, Indigo #6366F1
+   PURE MONOCHROME BLACK & WHITE DESIGN SYSTEM
+   - Ultra-low latency: zero expensive backdrop blurs, zero heavy gradient redraws
+   - Dark Mode: Complete bg is #000000 (Pure Black), buttons & text are White
+   - Light Mode: Complete bg is #ffffff (Pure White), buttons & text are Black
    ========================================================================== */
 
 :root, .light {
   color-scheme: light;
-  --background: #fafafa;
-  --foreground: #09090b;
+  --background: #ffffff;
+  --foreground: #000000;
   --card: #ffffff;
-  --card-foreground: #09090b;
+  --card-foreground: #000000;
   --popover: #ffffff;
-  --popover-foreground: #09090b;
-  --primary: #10b981;
-  --primary-foreground: #052e16;
+  --popover-foreground: #000000;
+  --primary: #000000;
+  --primary-foreground: #ffffff;
   --secondary: #f4f4f5;
-  --secondary-foreground: #18181b;
+  --secondary-foreground: #000000;
   --muted: #f4f4f5;
   --muted-foreground: #71717a;
   --accent: #e4e4e7;
-  --accent-foreground: #09090b;
-  --destructive: #ef4444;
+  --accent-foreground: #000000;
+  --destructive: #000000;
   --destructive-foreground: #ffffff;
-  --border: rgba(9, 9, 11, 0.08);
-  --input: rgba(9, 9, 11, 0.12);
-  --ring: #10b981;
-  --sidebar: rgba(255, 255, 255, 0.85);
-  --sidebar-foreground: #09090b;
-  --chart-1: #10b981;
-  --chart-2: #6366f1;
-  --chart-3: #f59e0b;
-  --chart-4: #ef4444;
-  --chart-5: #71717a;
-  --surface-1: #ffffff;
-  --surface-2: #f4f4f5;
-  --radius: 0.75rem;
+  --border: #e4e4e7;
+  --input: #e4e4e7;
+  --ring: #000000;
+  --sidebar: #ffffff;
+  --sidebar-foreground: #000000;
+  --chart-1: #000000;
+  --chart-2: #3f3f46;
+  --chart-3: #71717a;
+  --chart-4: #a1a1aa;
+  --chart-5: #d4d4d8;
+  --radius: 0.5rem;
 }
 
 .dark {
   color-scheme: dark;
-  --background: #09090b;
-  --foreground: #fafafa;
-  --card: #111114;
-  --card-foreground: #fafafa;
-  --popover: #111114;
-  --popover-foreground: #fafafa;
-  --primary: #10b981;
-  --primary-foreground: #022c22;
+  --background: #000000;
+  --foreground: #ffffff;
+  --card: #000000;
+  --card-foreground: #ffffff;
+  --popover: #000000;
+  --popover-foreground: #ffffff;
+  --primary: #ffffff;
+  --primary-foreground: #000000;
   --secondary: #18181b;
-  --secondary-foreground: #fafafa;
+  --secondary-foreground: #ffffff;
   --muted: #18181b;
   --muted-foreground: #a1a1aa;
   --accent: #27272a;
-  --accent-foreground: #fafafa;
-  --destructive: #ef4444;
-  --destructive-foreground: #fafafa;
-  --border: rgba(255, 255, 255, 0.08);
-  --input: rgba(255, 255, 255, 0.1);
-  --ring: #10b981;
-  --sidebar: rgba(17, 17, 20, 0.78);
-  --sidebar-foreground: #fafafa;
-  --chart-1: #10b981;
-  --chart-2: #6366f1;
-  --chart-3: #f59e0b;
-  --chart-4: #ef4444;
-  --chart-5: #64748b;
-  --surface-1: #111114;
-  --surface-2: #18181b;
+  --accent-foreground: #ffffff;
+  --destructive: #ffffff;
+  --destructive-foreground: #000000;
+  --border: #27272a;
+  --input: #27272a;
+  --ring: #ffffff;
+  --sidebar: #000000;
+  --sidebar-foreground: #ffffff;
+  --chart-1: #ffffff;
+  --chart-2: #d4d4d8;
+  --chart-3: #a1a1aa;
+  --chart-4: #71717a;
+  --chart-5: #3f3f46;
 }
 
 @layer base {
@@ -118,8 +111,8 @@
   }
   body {
     @apply bg-background text-foreground;
-    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-    font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Inter", system-ui, sans-serif;
+    font-feature-settings: "cv02", "cv03", "cv04", "cv11", "tnum";
   }
   button, input, select {
     font: inherit;
@@ -136,98 +129,15 @@ html, body {
   -moz-osx-font-smoothing: grayscale;
 }
 
-.tabular-nums {
-  font-variant-numeric: tabular-nums;
-}
-
-/* Crisp macOS-style frosted glass cards */
-.bento-card {
-  background: var(--surface-1);
-  border: 1px solid var(--border);
-  border-radius: 1.25rem;
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
-  transition: border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.2s ease, transform 0.2s cubic-bezier(0.16, 1, 0.3, 1);
-}
-
-.dark .bento-card {
-  background: linear-gradient(180deg, rgba(24, 24, 27, 0.72) 0%, rgba(17, 17, 20, 0.82) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: 0 1px 0 0 rgba(255, 255, 255, 0.04) inset, 0 12px 32px -12px rgba(0, 0, 0, 0.65);
-}
-
-.bento-card-hover:hover {
-  border-color: rgba(16, 185, 129, 0.28);
-}
-
-.dark .bento-card-hover:hover {
-  border-color: rgba(255, 255, 255, 0.16);
-}
-
-.glass-bar {
-  background: rgba(250, 250, 250, 0.78);
-  backdrop-filter: blur(24px) saturate(160%);
-  -webkit-backdrop-filter: blur(24px) saturate(160%);
-  border-color: var(--border);
-}
-
-.dark .glass-bar {
-  background: rgba(9, 9, 11, 0.72);
-  border-color: rgba(255, 255, 255, 0.08);
-}
-
-.ambient-glow-emerald {
-  background: radial-gradient(circle at 30% 20%, rgba(16, 185, 129, 0.16), transparent 62%);
-}
-
-.ambient-glow-amber {
-  background: radial-gradient(circle at 30% 20%, rgba(245, 158, 11, 0.15), transparent 62%);
-}
-
-.ambient-glow-indigo {
-  background: radial-gradient(circle at 30% 20%, rgba(99, 102, 241, 0.16), transparent 62%);
-}
-
-.ambient-glow-coral {
-  background: radial-gradient(circle at 30% 20%, rgba(239, 68, 68, 0.14), transparent 62%);
-}
-
-/* Shimmer loading skeleton */
-@keyframes shimmer {
-  0% {
-    background-position: -200% 0;
-  }
-  100% {
-    background-position: 200% 0;
-  }
-}
-
-.animate-shimmer {
-  background: linear-gradient(
-    90deg,
-    rgba(255, 255, 255, 0.03) 25%,
-    rgba(255, 255, 255, 0.08) 50%,
-    rgba(255, 255, 255, 0.03) 75%
-  );
-  background-size: 200% 100%;
-  animation: shimmer 1.6s ease-in-out infinite;
-}
-
-.light .animate-shimmer {
-  background: linear-gradient(
-    90deg,
-    rgba(9, 9, 11, 0.04) 25%,
-    rgba(9, 9, 11, 0.09) 50%,
-    rgba(9, 9, 11, 0.04) 75%
-  );
-  background-size: 200% 100%;
-}
-
-/* Smooth Apple-grade scrollbars */
+/* Polished low-latency monochrome scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgba(161, 161, 170, 0.25) transparent;
+  scrollbar-color: rgba(113, 113, 122, 0.4) transparent;
   -webkit-tap-highlight-color: transparent;
+}
+
+.dark * {
+  scrollbar-color: rgba(161, 161, 170, 0.3) transparent;
 }
 
 ::-webkit-scrollbar {
@@ -240,29 +150,79 @@ html, body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(161, 161, 170, 0.25);
+  background: rgba(113, 113, 122, 0.35);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(161, 161, 170, 0.5);
+  background: rgba(113, 113, 122, 0.6);
+}
+
+.dark ::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.3);
+}
+
+.dark ::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.6);
 }
 
 .recharts-tooltip-wrapper {
   outline: none;
 }
 
-@keyframes optimistic-pop {
-  0% {
-    opacity: 0;
-    transform: translateY(10px) scale(0.96);
-  }
-  100% {
+/* Defer paint of offscreen cards for low latency */
+.content-visibility-auto {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 350px;
+}
+
+/* High-Performance Monochrome Card Panels (No costly blurs) */
+.glass-panel {
+  background: var(--card);
+  border: 1px solid var(--border);
+}
+
+.glass-panel-hover {
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.glass-panel-hover:hover {
+  border-color: var(--foreground);
+  transform: translateY(-1px);
+}
+
+/* Minimalist monochrome pulse */
+@keyframes monochrome-pulse {
+  0%, 100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+  }
+  50% {
+    opacity: 0.4;
   }
 }
 
-.animate-optimistic-pop {
-  animation: optimistic-pop 0.28s cubic-bezier(0.16, 1, 0.3, 1);
+.animate-mono-pulse {
+  animation: monochrome-pulse 2s cubic-bezier(0.4, 0, 0.6, 1) infinite;
 }
+
+/* ==========================================================================
+   APPLE HUMAN INTERFACE & GOOGLE CORE PERFORMANCE UTILITIES
+   - Natural spring physics: cubic-bezier(0.16, 1, 0.3, 1)
+   - Monochrome hairline depth & zero-jank micro-interactions
+   ========================================================================== */
+:root {
+  --ease-apple: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.apple-spring {
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.apple-card-hover {
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.apple-card-hover:hover {
+  transform: translateY(-1.5px);
+}
+

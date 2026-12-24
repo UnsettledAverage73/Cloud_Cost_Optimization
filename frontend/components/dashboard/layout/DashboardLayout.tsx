@@ -2,7 +2,7 @@
 
 import React, { memo, useEffect, useState } from 'react'
 import { DashboardSidebar } from './DashboardSidebar'
-import { MobileBottomDock } from './MobileBottomDock'
+import { MobileNavSheet } from './MobileNavSheet'
 import { DashboardHeader } from './DashboardHeader'
 import { useDashboardStore } from '@/stores/useDashboardStore'
 
@@ -29,39 +29,29 @@ export const DashboardLayout = memo(function DashboardLayout({
     setMounted(true)
   }, [])
 
-  // SSR defaults to dark obsidian to match <html className="dark"> and avoid hydration mismatches
-  const effectiveLight = mounted ? light : false
+  const effectiveLight = mounted ? light : true
 
   return (
     <div className={effectiveLight ? 'light' : 'dark'}>
-      <div className="relative min-h-screen bg-background text-foreground overflow-x-clip">
-        {/* Subtle Apple-style ambient background glows */}
-        {!effectiveLight && (
-          <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden">
-            <div className="absolute -top-40 left-1/4 h-[520px] w-[520px] rounded-full bg-emerald-500/[0.06] blur-[120px]" />
-            <div className="absolute top-1/3 -right-32 h-[440px] w-[440px] rounded-full bg-indigo-500/[0.06] blur-[120px]" />
-            <div className="absolute -bottom-32 left-1/3 h-[380px] w-[380px] rounded-full bg-amber-500/[0.035] blur-[120px]" />
-          </div>
-        )}
-
-        {/* Desktop Collapsible Slim Sidebar */}
+      <div className="min-h-screen bg-background text-foreground">
+        {/* Desktop Pinned Sidebar */}
         <DashboardSidebar />
 
+        {/* Mobile Navigation Sheet */}
+        <MobileNavSheet />
+
         {/* Main Content Area */}
-        <div className={`relative z-10 flex min-h-screen flex-col transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)] ${collapsed ? 'lg:pl-[76px]' : 'lg:pl-[240px]'}`}>
+        <div className={`flex flex-col transition-all duration-200 ${collapsed ? 'lg:pl-20' : 'lg:pl-64'}`}>
           <DashboardHeader
             onOpenCommandPalette={onOpenCommandPalette}
             onOpenCliInstall={onOpenCliInstall}
             onOpenConnect={onOpenConnect}
             onSwitchAccount={onSwitchAccount}
           />
-          <main className="flex-1 w-full max-w-[1440px] mx-auto px-3 sm:px-5 md:px-6 lg:px-8 pt-4 sm:pt-6 pb-28 lg:pb-12">
+          <main className="flex-1 p-3 sm:p-4 md:p-6 lg:p-8 max-w-full">
             {children}
           </main>
         </div>
-
-        {/* Mobile / Tablet Floating Frosted Bottom Dock */}
-        <MobileBottomDock onOpenCommandPalette={onOpenCommandPalette} />
       </div>
     </div>
   )

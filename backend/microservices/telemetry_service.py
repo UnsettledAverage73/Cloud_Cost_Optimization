@@ -484,14 +484,12 @@ def _is_valid_sns_subscribe_url(url: str) -> bool:
         return False
 
 
-@router.websocket("/ws/instances")
 @router.websocket("/ws/events")
 async def stream_realtime_events(websocket: WebSocket, session_id: Optional[str] = None):
     """
-    Persistent full-duplex TCP WebSocket stream pushing live EC2 state transitions
-    (`EC2_STATE_CHANGE` / `INSTANCE_STATE_CHANGED`), AWS EventBridge/SNS webhook events,
-    and auto-shutdown confirmations in real time.
-    Accepts plain-text `"ping"` (-> `"pong"`) or JSON `{"type":"PING"}` keep-alives every 25s.
+    Persistent full-duplex TCP WebSocket stream pushing live EC2 state transitions,
+    AWS EventBridge/SNS webhook events, and auto-shutdown confirmations in real time.
+    Sends JSON PING heartbeats every 25s so proxies never drop the idle TCP socket.
     """
     bus = _get_event_bus()
     await bus.register(websocket, session_id=session_id)
@@ -508,12 +506,9 @@ async def stream_realtime_events(websocket: WebSocket, session_id: Optional[str]
     try:
         while True:
             raw = await websocket.receive_text()
-            if raw.strip().lower() == "ping":
-                await websocket.send_text("pong")
-                continue
             try:
                 msg = json.loads(raw)
-                if str(msg.get("type", "")).upper() == "PING":
+                if msg.get("type") == "PING":
                     await websocket.send_json({
                         "type": "PONG",
                         "timestamp": datetime.now(timezone.utc).isoformat(),
