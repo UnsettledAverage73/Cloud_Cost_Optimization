@@ -5,13 +5,14 @@ Provides AWS Organizations discovery, cross-account IAM role assumption,
 CloudFormation onboarding stack automation, and multi-account inventory scans.
 """
 
+import asyncio
 import os
 import sys
 from pathlib import Path
 from typing import Optional, Dict, Any, List
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError, NoCredentialsError
-from fastapi import FastAPI, APIRouter, HTTPException, status, Depends
+from fastapi import FastAPI, APIRouter, HTTPException, status, Depends, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 
 _backend_dir = Path(__file__).resolve().parent.parent
@@ -95,7 +96,7 @@ async def disconnect_cloud_session():
 
 
 @router.post("/api/v1/connect-cloud/switch")
-async def switch_connected_account(payload: dict):
+async def switch_connected_account(payload: dict, background_tasks: BackgroundTasks):
     selector = {
         "provider": payload.get("provider"),
         "account_name": payload.get("account_name"),
@@ -104,7 +105,26 @@ async def switch_connected_account(payload: dict):
         "access_key": payload.get("access_key") or payload.get("access_key_last4") or "",
     }
     match = _activate_connected_account(selector)
-    if not _refresh_live_aws_state(force=True):
+    if _should_defer_connect_refresh():
+        try:
+            from core.session_ctx import current_session_id
+        except ImportError:
+            from backend.core.session_ctx import current_session_id
+        _set_connection_mode("syncing")
+        background_tasks.add_task(_run_deferred_aws_refresh, current_session_id.get())
+        connection = _connection_state()
+        return {
+            "status": "success",
+            "message": "Switched AWS account. Refreshing inventory in background.",
+            "sync_in_progress": True,
+            "access_mode": "syncing",
+            "connection": connection,
+            "connected_accounts": connection.get("connected_accounts", []),
+            "matched_account": _public_connection_record(match),
+        }
+
+    refresh_ok = await asyncio.to_thread(_refresh_live_aws_state, True)
+    if not refresh_ok:
         _set_connection_mode("limited", warning="AWS access limited")
         connection = _connection_state()
         return {
@@ -238,12 +258,65 @@ def _validate_aws_credentials_or_raise(credentials: CloudConnectRequest) -> Dict
         )
 
 
-def _finalize_aws_connection(credentials: CloudConnectRequest, identity: Dict[str, str]) -> Dict[str, Any]:
+def _should_defer_connect_refresh() -> bool:
+    explicit = os.getenv("DEFER_CONNECT_REFRESH", "").strip().lower()
+    if explicit in ("true", "1", "yes"):
+        return True
+    if explicit in ("false", "0", "no"):
+        return False
+    return os.getenv("RENDER", "").strip().lower() in ("true", "1", "yes")
+
+
+def _run_deferred_aws_refresh(session_id: Optional[str]):
+    """Runs the initial AWS inventory refresh in a background thread scoped to the caller's session."""
+    try:
+        from core.session_ctx import current_session_id, is_http_request
+    except ImportError:
+        from backend.core.session_ctx import current_session_id, is_http_request
+    sid_tok = current_session_id.set(session_id)
+    http_tok = is_http_request.set(True)
+    try:
+        ok = _refresh_live_aws_state(force=True)
+        if not ok:
+            _set_connection_mode(
+                "limited",
+                warning="Connected via STS GetCallerIdentity, but some inventory services reported limited permissions.",
+            )
+        else:
+            _set_connection_mode("live")
+    except Exception:
+        _set_connection_mode("limited", warning="Connected via STS, initial inventory scan encountered an error.")
+    finally:
+        current_session_id.reset(sid_tok)
+        is_http_request.reset(http_tok)
+
+
+def _finalize_aws_connection(
+    credentials: CloudConnectRequest,
+    identity: Dict[str, str],
+    background_tasks: Optional[BackgroundTasks] = None,
+) -> Dict[str, Any]:
     _save_active_credentials(
         credentials,
         aws_account_id=identity.get("account_id"),
         caller_arn=identity.get("caller_arn"),
     )
+    if background_tasks is not None and _should_defer_connect_refresh():
+        try:
+            from core.session_ctx import current_session_id
+        except ImportError:
+            from backend.core.session_ctx import current_session_id
+        _set_connection_mode("syncing")
+        background_tasks.add_task(_run_deferred_aws_refresh, current_session_id.get())
+        return {
+            "status": "success",
+            "message": "Connected to AWS account. Initial inventory sync started in the background.",
+            "sync_in_progress": True,
+            "aws_account_id": identity.get("account_id"),
+            "caller_arn": identity.get("caller_arn"),
+            "connection": _connection_state(),
+        }
+
     refresh_ok = _refresh_live_aws_state(force=True)
     if not refresh_ok:
         _set_connection_mode(
@@ -340,7 +413,7 @@ async def sso_poll(payload: SSOPollRequest):
 
 
 @router.post("/api/v1/connect-cloud/sso/connect", status_code=status.HTTP_200_OK)
-async def sso_connect(payload: SSOConnectRequest):
+async def sso_connect(payload: SSOConnectRequest, background_tasks: BackgroundTasks):
     target_account_id = (payload.sso_account_id or payload.account_id or "").strip()
     target_role_name = (payload.sso_role_name or payload.role_name or "").strip()
     if not target_account_id or not target_role_name:
@@ -350,7 +423,8 @@ async def sso_connect(payload: SSOConnectRequest):
         )
 
     try:
-        temp_creds = fetch_sso_role_credentials(
+        temp_creds = await asyncio.to_thread(
+            fetch_sso_role_credentials,
             access_token=payload.access_token,
             account_id=target_account_id,
             role_name=target_role_name,
@@ -375,14 +449,17 @@ async def sso_connect(payload: SSOConnectRequest):
         include_all_regions=payload.include_all_regions,
         enable_cost_explorer=payload.enable_cost_explorer,
     )
-    identity = _validate_aws_credentials_or_raise(connect_req)
-    return _finalize_aws_connection(connect_req, identity)
+    identity = await asyncio.to_thread(_validate_aws_credentials_or_raise, connect_req)
+    if _should_defer_connect_refresh():
+        return _finalize_aws_connection(connect_req, identity, background_tasks=background_tasks)
+    return await asyncio.to_thread(_finalize_aws_connection, connect_req, identity)
 
 
 @router.post("/api/accounts/connect")
 @router.post("/api/v1/connect-cloud", status_code=status.HTTP_200_OK)
 async def connect_cloud_credentials(
     credentials: CloudConnectRequest,
+    background_tasks: BackgroundTasks,
     _identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_ACCOUNTS)),
 ):
     if (credentials.provider or "").strip().upper() != "AWS":
@@ -393,8 +470,10 @@ async def connect_cloud_credentials(
             "connection": _connection_state(),
         }
 
-    identity = _validate_aws_credentials_or_raise(credentials)
-    return _finalize_aws_connection(credentials, identity)
+    identity = await asyncio.to_thread(_validate_aws_credentials_or_raise, credentials)
+    if _should_defer_connect_refresh():
+        return _finalize_aws_connection(credentials, identity, background_tasks=background_tasks)
+    return await asyncio.to_thread(_finalize_aws_connection, credentials, identity)
 
 
 @router.post("/api/v1/demo/enable")

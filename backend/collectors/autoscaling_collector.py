@@ -6,6 +6,7 @@ and Kubernetes HPA / KEDA / Karpenter NodePools.
 
 import json
 import logging
+import os
 import shutil
 import subprocess
 from typing import Any, Dict, List, Optional
@@ -114,6 +115,8 @@ class AutoscalingCollector(AWSBaseCollector):
     @staticmethod
     def collect_k8s_hpas() -> List[Dict[str, Any]]:
         """Queries live cluster HPAs via kubectl if available."""
+        if os.getenv("RENDER", "").strip().lower() in ("true", "1", "yes"):
+            return []
         kubectl_bin = shutil.which("kubectl")
         if not kubectl_bin:
             return []

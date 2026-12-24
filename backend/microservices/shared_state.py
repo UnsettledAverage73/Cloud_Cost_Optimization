@@ -54,6 +54,7 @@ is_demo_mode: bool = False
 revoked_security_groups: set = set()
 
 _last_live_refresh_time: float = 0.0
+_DEFAULT_REFRESH_LOCK = threading.Lock()
 LIVE_CACHE_TTL_SECONDS: float = 180.0
 
 # Per-browser/per-device isolated session buckets (prevents cross-device account leaks)
@@ -118,6 +119,7 @@ def _new_session_bucket() -> Dict[str, Any]:
         "last_live_error": "",
         "is_demo_mode": False,
         "store": _new_empty_store(),
+        "refresh_lock": threading.Lock(),
         "last_seen": time.time(),
     }
 
@@ -724,23 +726,32 @@ def _build_orchestrator(session: boto3.Session, region: str, saved: Dict[str, An
 
 def _refresh_live_aws_state(force: bool = False) -> bool:
     global last_live_error, _last_live_refresh_time
-    now = time.time()
     bucket = _active_bucket()
-    db = _db()
-    last_refresh = bucket["last_live_refresh_time"] if bucket is not None else _last_live_refresh_time
-    revoked_sgs = bucket["revoked_security_groups"] if bucket is not None else revoked_security_groups
-    if not force and (now - last_refresh) < LIVE_CACHE_TTL_SECONDS and db.get("nodes"):
-        return True
+    lock = bucket["refresh_lock"] if bucket is not None else _DEFAULT_REFRESH_LOCK
 
-    session = _build_aws_session()
-    if not session:
-        if bucket is not None:
-            if not bucket["last_live_error"]:
-                bucket["last_live_error"] = "No AWS session is configured."
-        elif not last_live_error:
-            last_live_error = "No AWS session is configured."
-        return False
+    # Serialize concurrent dashboard fan-out requests per session so only ONE AWS scan runs at a time
+    with lock:
+        now = time.time()
+        db = _db()
+        last_refresh = bucket["last_live_refresh_time"] if bucket is not None else _last_live_refresh_time
+        revoked_sgs = bucket["revoked_security_groups"] if bucket is not None else revoked_security_groups
+        if not force and (now - last_refresh) < LIVE_CACHE_TTL_SECONDS and db.get("nodes"):
+            return True
 
+        session = _build_aws_session()
+        if not session:
+            if bucket is not None:
+                if not bucket["last_live_error"]:
+                    bucket["last_live_error"] = "No AWS session is configured."
+            elif not last_live_error:
+                last_live_error = "No AWS session is configured."
+            return False
+
+        return _execute_refresh_locked(session, bucket, db, revoked_sgs)
+
+
+def _execute_refresh_locked(session: boto3.Session, bucket: Optional[Dict[str, Any]], db: Dict[str, Any], revoked_sgs: set) -> bool:
+    global last_live_error, _last_live_refresh_time
     try:
         region = session.region_name or "us-east-1"
         saved = _saved_credentials() or {}

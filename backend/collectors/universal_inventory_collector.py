@@ -1,4 +1,5 @@
 import logging
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Dict, List, Optional, Tuple
@@ -61,10 +62,13 @@ class UniversalInventoryCollector(AWSBaseCollector):
         session: boto3.Session,
         region: Optional[str] = None,
         include_all_regions: bool = True,
-        max_workers: int = 8,
+        max_workers: Optional[int] = None,
     ):
         super().__init__(session, region)
         self.include_all_regions = include_all_regions
+        if max_workers is None:
+            is_render = os.getenv("RENDER", "").strip().lower() in ("true", "1", "yes")
+            max_workers = int(os.getenv("AWS_SCAN_MAX_WORKERS", "2" if is_render else "8"))
         self.max_workers = max(1, max_workers)
         self._client_lock = threading.Lock()
         self._error_lock = threading.Lock()

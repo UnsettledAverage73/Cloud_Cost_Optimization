@@ -1,4 +1,6 @@
+import gc
 import logging
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
@@ -144,7 +146,9 @@ class AWSDataIngestionOrchestrator:
         start_time = time.time()
         service_errors: List[Dict[str, Any]] = []
 
-        if self.include_all_regions:
+        is_render = os.getenv("RENDER", "").strip().lower() in ("true", "1", "yes")
+        scan_all_override = os.getenv("AWS_SCAN_ALL_REGIONS", "").strip().lower() in ("true", "1", "yes")
+        if self.include_all_regions and (not is_render or scan_all_override):
             scanned_regions = self.universal_inventory.discover_regions(service_errors=service_errors)
         else:
             scanned_regions = [self.region]
@@ -175,8 +179,9 @@ class AWSDataIngestionOrchestrator:
             regional_results = [self._collect_regional_services(scanned_regions[0])]
         else:
             regional_results = []
-            max_workers = min(6, len(scanned_regions))
-            with ThreadPoolExecutor(max_workers=max_workers) as executor:
+            default_workers = 2 if is_render else 6
+            max_workers = min(int(os.getenv("AWS_SCAN_MAX_WORKERS", str(default_workers))), len(scanned_regions))
+            with ThreadPoolExecutor(max_workers=max(1, max_workers)) as executor:
                 future_map = {
                     executor.submit(self._collect_regional_services, reg): reg
                     for reg in scanned_regions
@@ -258,6 +263,9 @@ class AWSDataIngestionOrchestrator:
             daily_spend = []
             service_breakdown = []
             cost_explorer_skipped = True
+
+        if is_render:
+            gc.collect()
 
         elapsed = round(time.time() - start_time, 2)
         logger.info(f"AWS FinOps collection completed in {elapsed}s across {len(scanned_regions)} region(s).")

@@ -684,3 +684,38 @@ def test_cross_device_session_isolation(monkeypatch):
     shared_state._session_buckets.pop("cp-device-other-2222", None)
 
 
+def test_render_connect_defers_heavy_scan_to_background(monkeypatch):
+    from fastapi.testclient import TestClient
+    from unittest.mock import patch
+    import main as main_mod
+    from microservices import shared_state
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.setenv("ENVIRONMENT", "production")
+    client = TestClient(main_mod.app)
+    sess = {"X-CloudPulse-Session": "cp-render-fast-9999"}
+
+    with patch("microservices.fleet_service._validate_aws_credentials_or_raise", return_value={"account_id": "555566667777", "caller_arn": "arn:aws:iam::555566667777:user/ops", "user_id": "AIDA2"}):
+        with patch("microservices.fleet_service._refresh_live_aws_state", return_value=True) as mock_refresh:
+            res = client.post(
+                "/api/v1/connect-cloud",
+                headers={**sess, "Origin": "https://cloud-cost-optimization-frontend.onrender.com"},
+                json={
+                    "provider": "AWS",
+                    "account_name": "Render Fast Connect",
+                    "auth_method": "keys",
+                    "access_key": "AKIAFAKEKEY987654321",
+                    "secret_key": "fake-secret-value-not-real",
+                    "region": "us-east-1",
+                },
+            )
+    assert res.status_code == 200
+    assert res.headers.get("access-control-allow-origin") == "https://cloud-cost-optimization-frontend.onrender.com"
+    body = res.json()
+    assert body["sync_in_progress"] is True
+    assert body["connection"]["connected"] is True
+    # BackgroundTask ran with the caller's isolated session ID
+    assert mock_refresh.called
+    shared_state._session_buckets.pop("cp-render-fast-9999", None)
+
+
