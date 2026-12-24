@@ -46,6 +46,8 @@ class SchedulerEngine:
         # In-memory stores for resilience / offline mode
         self._memory_schedules: Dict[str, Dict[str, Any]] = {}
         self._memory_jobs: List[Dict[str, Any]] = []
+        # Non-serialized boto3 sessions keyed by job ID so Slack actions use the caller's AWS session
+        self._job_sessions: Dict[str, Any] = {}
         # Strictly realtime: no hardcoded demo schedules seeded
 
     # -------------------------------------------------------------
@@ -378,7 +380,8 @@ class SchedulerEngine:
         job: Dict[str, Any],
         session=None,
         tags: Optional[Dict[str, str]] = None,
-        dry_run: bool = False
+        dry_run: bool = False,
+        region: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Takes a pending job through:
@@ -389,6 +392,9 @@ class SchedulerEngine:
         """
         instance_id = job["instance_id"]
         action = job["action"]
+        exec_details = job.setdefault("execution_details", {})
+        effective_tags = tags if tags is not None else exec_details.get("tags")
+        target_region = region or exec_details.get("region") or "us-east-1"
         job["status"] = "VALIDATING"
         self._record_job(job)
 
@@ -396,7 +402,7 @@ class SchedulerEngine:
         is_safe, reason, details = await GuardianValidator.guardian_check(
             instance_id=instance_id,
             action=action,
-            tags=tags,
+            tags=effective_tags,
             session=session
         )
 
@@ -415,14 +421,14 @@ class SchedulerEngine:
 
         # Step 3: Execute via SafeRemediationExecutor
         try:
-            executor = SafeRemediationExecutor(session=session)
+            executor = SafeRemediationExecutor(session=session, region=target_region)
             # Map action to executor method name
             action_key = "stop" if action == "STOP" else "start"
             exec_res = executor.execute(
                 action=action_key,
                 resource_id=instance_id,
                 dry_run=dry_run,
-                tags=tags
+                tags=effective_tags
             )
 
             job["execution_details"]["executor_result"] = exec_res
@@ -568,11 +574,21 @@ class SchedulerEngine:
                     try:
                         exp_dt = datetime.fromisoformat(expires_str.replace("Z", "+00:00"))
                         if now_utc >= exp_dt:
-                            logger.info(f"Grace period expired for job {job.get('id')} on {job.get('instance_id')}. Transitioning to PENDING execution.")
+                            j_details = job.get("execution_details") or {}
+                            grace_mins = j_details.get("grace_period_minutes", 10)
+                            job_dry_run = dry_run if j_details.get("dry_run") is None else bool(j_details["dry_run"])
+                            job_session = self._job_sessions.get(job.get("id")) or session
+                            logger.info(f"Grace period expired for job {job.get('id')} on {job.get('instance_id')}. Transitioning to PENDING execution (dry_run={job_dry_run}).")
                             job["status"] = "PENDING"
-                            job["reason"] = "10-minute operator grace period expired with no override. Executing automated shutdown."
+                            job["reason"] = f"{grace_mins}-minute operator grace period expired with no override. Executing {'simulated test-run' if job_dry_run else 'live'} shutdown."
                             self._record_job(job)
-                            await self.process_job(job, session=session, dry_run=dry_run)
+                            await self.process_job(
+                                job,
+                                session=job_session,
+                                tags=j_details.get("tags"),
+                                dry_run=job_dry_run,
+                                region=j_details.get("region"),
+                            )
                     except Exception as parse_err:
                         logger.debug(f"Grace expiry check note: {parse_err}")
 

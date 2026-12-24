@@ -722,36 +722,79 @@ class FinOpsNotificationEngine:
         }
 
     # ------------------------------------------------------------------
-    # 4. Operational Scheduler 10-Minute Pre-Stop Grace Period Alerts
+    # 4. Operational Scheduler Pre-Stop Grace Period Alerts
     # ------------------------------------------------------------------
+    @classmethod
+    def build_grace_period_override_urls(
+        cls,
+        job_id: str,
+        dry_run: bool = True,
+        ttl_seconds: int = 86400,
+    ) -> Dict[str, str]:
+        """Builds signed 1-click Slack/Teams override URLs for a grace-period job."""
+        api_url = cls.get_api_base_url()
+        expires_ts = int(time.time()) + max(300, ttl_seconds)
+        dry_str = "true" if dry_run else "false"
+
+        def _sign(action_type: str) -> str:
+            try:
+                try:
+                    from services.environment_scheduler import sign_override_token
+                except ImportError:
+                    from backend.services.environment_scheduler import sign_override_token
+                tok = sign_override_token(job_id, action_type, expires_ts)
+                return f"&expires={expires_ts}&token={tok}"
+            except Exception:
+                return ""
+
+        return {
+            "keep_running_url": f"{api_url}/api/v2/schedules/override?job_id={job_id}&type=KEEP_RUNNING&hours=2&redirect=true{_sign('KEEP_RUNNING')}",
+            "stop_now_url": f"{api_url}/api/v2/schedules/override?job_id={job_id}&type=STOP_NOW&dry_run={dry_str}&redirect=true{_sign('STOP_NOW')}",
+            "snooze_url": f"{api_url}/api/v2/schedules/override?job_id={job_id}&type=KEEP_RUNNING&hours=1&redirect=true{_sign('KEEP_RUNNING')}",
+        }
+
     @classmethod
     def format_slack_grace_period_alert(
         cls,
         job: Dict[str, Any],
         instance_details: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
-        """Creates an interactive Slack Block Kit alert for scheduled power stop grace periods with live actions."""
+        """Creates an interactive Slack Block Kit alert for scheduled/idle power stop grace periods with live actions."""
         job_id = job.get("id", "job-unknown")
         inst_id = job.get("instance_id", "i-unknown")
-        reason = job.get("reason", "Sustained idle inactivity detected")
-        inst_name = (instance_details or {}).get("name", inst_id)
-        api_url = cls.get_api_base_url()
-        cpu_val = (instance_details or {}).get("cpu_observed")
-        net_val = (instance_details or {}).get("network_observed_kbps")
-        win_mins = (instance_details or {}).get("window_minutes", 120)
-        grace_mins = (instance_details or {}).get("grace_period_minutes", 10)
-        monthly_waste = (instance_details or {}).get("monthly_waste")
+        details = instance_details or {}
+        job_exec = job.get("execution_details") or {}
+        inst_name = details.get("name", inst_id)
+        region = details.get("region") or job_exec.get("region") or "us-east-1"
+        cpu_val = details.get("cpu_observed")
+        net_val = details.get("network_observed_kbps")
+        win_mins = int(details.get("window_minutes", job_exec.get("idle_window_minutes", 120)))
+        grace_mins = int(details.get("grace_period_minutes", job_exec.get("grace_period_minutes", 10)))
+        monthly_waste = float(details.get("monthly_waste", job_exec.get("monthly_waste_usd", 30.40)))
+        dry_run = bool(details["dry_run"]) if "dry_run" in details else bool(job_exec.get("dry_run", True))
+        mode_badge = "🧪 TEST RUN (Dry-Run)" if dry_run else "🔴 LIVE SHUTDOWN"
+        stop_btn_label = "🛑 Turn Off Now (Test Run)" if dry_run else "🛑 Turn Off Now (LIVE)"
+        win_label = f"{win_mins} min" if win_mins < 60 else f"{win_mins // 60}h"
+        grace_label = f"{grace_mins} Minute" if grace_mins == 1 else f"{grace_mins} Minutes"
+
+        urls = cls.build_grace_period_override_urls(job_id=job_id, dry_run=dry_run)
 
         stats_line = ""
         if cpu_val is not None:
-            stats_line = f"\n*Observed CPU:* `{cpu_val}%` · *Network I/O:* `{net_val or 0.0} KB/s` (Idle window: {win_mins // 60}h)"
+            stats_line = f"\n*Observed CPU:* `{cpu_val}%` · *Network I/O:* `{net_val or 0.0} KB/s` (Idle window: `{win_label}`)"
+
+        mode_explanation = (
+            "Clicking *Turn Off Now (Test Run)* simulates `ec2:StopInstances` safely without shutting down the real instance."
+            if dry_run
+            else "Clicking *Turn Off Now (LIVE)* immediately executes Guardian checks and stops the real EC2 instance via `ec2:StopInstances`."
+        )
 
         blocks = [
             {
                 "type": "header",
                 "text": {
                     "type": "plain_text",
-                    "text": f"⏳ [GRACE PERIOD] Idle Server Shutdown in {grace_mins} Minutes",
+                    "text": f"⏳ [GRACE PERIOD] {mode_badge} — Shutdown in {grace_label}",
                     "emoji": True
                 }
             },
@@ -759,16 +802,21 @@ class FinOpsNotificationEngine:
                 "type": "section",
                 "fields": [
                     {"type": "mrkdwn", "text": f"*Instance:*\n`{inst_id}` ({inst_name})"},
-                    {"type": "mrkdwn", "text": f"*Action:*\n`SAFE_STOP_INSTANCE`"},
-                    {"type": "mrkdwn", "text": f"*Grace Period:*\n*{grace_mins} Minutes Remaining*"},
-                    {"type": "mrkdwn", "text": f"*Recoverable Spend:*\n*${monthly_waste or 30.40:.2f}/month*"}
+                    {"type": "mrkdwn", "text": f"*Region / Mode:*\n`{region}` · {mode_badge}"},
+                    {"type": "mrkdwn", "text": f"*Grace Period:*\n*{grace_label} remaining*"},
+                    {"type": "mrkdwn", "text": f"*Recoverable Spend:*\n*${monthly_waste:.2f}/month*"}
                 ]
             },
             {
                 "type": "section",
                 "text": {
                     "type": "mrkdwn",
-                    "text": f"No active workload detected across CPU & Network I/O for the last {win_mins} minutes.{stats_line}\n\n*Choose an action below:* Click *Keep Running* to extend workload by 2 hours, or *Stop Now* to trigger immediate pre-execution sandbox shutdown."
+                    "text": (
+                        f"Your instance `{inst_id}` is currently in grace period (low traffic / CPU below threshold for {win_label}). "
+                        f"Should we stop the working instance?{stats_line}\n\n"
+                        f"{mode_explanation}\n"
+                        f"Click *Keep Running (+2h)* to keep it online."
+                    )
                 }
             },
             {"type": "divider"},
@@ -777,24 +825,24 @@ class FinOpsNotificationEngine:
                 "elements": [
                     {
                         "type": "button",
-                        "text": {"type": "plain_text", "text": "⏳ Keep Running (+2h)", "emoji": True},
+                        "text": {"type": "plain_text", "text": "✅ Keep Running (+2h)", "emoji": True},
                         "style": "primary",
-                        "url": f"{api_url}/api/v2/schedules/override?job_id={job_id}&type=KEEP_RUNNING&hours=2&redirect=true",
+                        "url": urls["keep_running_url"],
                         "value": json.dumps({"action": "keep_running", "job_id": job_id, "instance_id": inst_id, "hours": 2}),
                         "action_id": "cloudpulse_scheduler_keep_running"
                     },
                     {
                         "type": "button",
-                        "text": {"type": "plain_text", "text": "⚡ Stop Now", "emoji": True},
+                        "text": {"type": "plain_text", "text": stop_btn_label, "emoji": True},
                         "style": "danger",
-                        "url": f"{api_url}/api/v2/schedules/override?job_id={job_id}&type=STOP_NOW&redirect=true",
-                        "value": json.dumps({"action": "stop_now", "job_id": job_id, "instance_id": inst_id}),
+                        "url": urls["stop_now_url"],
+                        "value": json.dumps({"action": "stop_now", "job_id": job_id, "instance_id": inst_id, "dry_run": dry_run, "execute_now": True}),
                         "action_id": "cloudpulse_scheduler_stop_now"
                     },
                     {
                         "type": "button",
                         "text": {"type": "plain_text", "text": "⏰ Snooze 1h", "emoji": True},
-                        "url": f"{api_url}/api/v2/schedules/override?job_id={job_id}&type=KEEP_RUNNING&hours=1&redirect=true",
+                        "url": urls["snooze_url"],
                         "value": json.dumps({"action": "keep_running", "job_id": job_id, "instance_id": inst_id, "hours": 1}),
                         "action_id": "cloudpulse_scheduler_snooze"
                     }
@@ -803,7 +851,7 @@ class FinOpsNotificationEngine:
         ]
 
         return {
-            "text": f"⏳ [GRACE PERIOD] Instance {inst_id} scheduled for shutdown in 10 minutes. Click to keep running.",
+            "text": f"⏳ [GRACE PERIOD] {inst_id} ({mode_badge}) is currently in grace period ({grace_label}). Should we stop the working instance?",
             "blocks": blocks
         }
 
@@ -1279,14 +1327,16 @@ class FinOpsNotificationEngine:
         self,
         event_type: str,
         data: Dict[str, Any],
-        channels: Optional[List[str]] = None
+        channels: Optional[List[str]] = None,
+        webhook_url: Optional[str] = None,
+        channel: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Universal dispatch router for all CloudPulse events:
         - 'waste_alert': Single resource waste finding
         - 'batch_digest': Fleet-wide optimization digest
         - 'anomaly': Real-time spend spike anomaly
-        - 'grace_period': 10-minute scheduler shutdown warning
+        - 'grace_period': Pre-stop idle/schedule grace warning
         - 'sla_breach': Post-remediation SLA degradation alert
         - 'gitops_pr': Remediation PR opened
         - 'test': Connectivity test ping
@@ -1294,7 +1344,9 @@ class FinOpsNotificationEngine:
         cfg = self.get_config()
         enabled_ch = cfg.get("enabled_channels", {})
         rules = cfg.get("alert_rules", {})
-        target_channels = channels or [ch for ch, en in enabled_ch.items() if en]
+        target_channels = list(channels) if channels else [ch for ch, en in enabled_ch.items() if en]
+        if webhook_url and "slack" not in target_channels:
+            target_channels.append("slack")
 
         # Check rule toggles if not a test event
         if event_type not in ("test", "test_ping"):
@@ -1399,12 +1451,14 @@ class FinOpsNotificationEngine:
         if "slack" in target_channels:
             slack_sent = False
             token = cfg.get("slack_bot_token")
-            channel = cfg.get("slack_channel", "all-average")
-            webhook = cfg.get("slack_webhook_url")
-            if token and channel and slack_card:
-                slack_sent = self.dispatch_slack_api(token, channel, slack_card)
-            if not slack_sent and webhook and slack_card:
-                slack_sent = self.dispatch_webhook(webhook, slack_card)
+            target_channel = channel or cfg.get("slack_channel", "all-average")
+            target_webhook = webhook_url or cfg.get("slack_webhook_url")
+            if webhook_url and slack_card:
+                slack_sent = self.dispatch_webhook(webhook_url, slack_card)
+            if not slack_sent and token and target_channel and slack_card:
+                slack_sent = self.dispatch_slack_api(token, target_channel, slack_card)
+            if not slack_sent and target_webhook and target_webhook != webhook_url and slack_card:
+                slack_sent = self.dispatch_webhook(target_webhook, slack_card)
             results["slack"] = slack_sent
 
         # 2. Dispatch to Teams
@@ -1570,18 +1624,45 @@ class FinOpsNotificationEngine:
         # Action: Scheduler Grace Period Override (Stop Now)
         elif action in ("stop_now", "grace_period_stop_now"):
             job_id = action_data.get("job_id")
+            execute_now = bool(action_data.get("execute_now", False))
             try:
                 try:
                     from services.scheduler_engine import scheduler_engine
                 except ImportError:
                     from backend.services.scheduler_engine import scheduler_engine
                 res = scheduler_engine.override_job(job_id=job_id, override_type="STOP_NOW")
+                if execute_now and res.get("job"):
+                    import asyncio
+                    job = res["job"]
+                    j_details = job.get("execution_details") or {}
+                    effective_dry_run = bool(action_data.get("dry_run", j_details.get("dry_run", True)))
+                    job_session = scheduler_engine._job_sessions.get(job.get("id"))
+                    coro = scheduler_engine.process_job(
+                        job,
+                        session=job_session,
+                        tags=j_details.get("tags"),
+                        dry_run=effective_dry_run,
+                        region=j_details.get("region"),
+                    )
+                    try:
+                        asyncio.get_running_loop()
+                        asyncio.create_task(coro)
+                    except RuntimeError:
+                        processed = asyncio.run(coro)
+                        res["job"] = processed
+                    mode_text = "TEST RUN (dry-run)" if effective_dry_run else "LIVE shutdown"
+                    return {
+                        "status": "success",
+                        "dry_run": effective_dry_run,
+                        "message": f"⚡ [SCHEDULER] Turn Off approved ({mode_text}). Immediate shutdown dispatched.",
+                        "details": res
+                    }
                 return {
                     "status": "success",
                     "message": "⚡ [SCHEDULER] Stop approved. Immediate graceful shutdown initiated.",
                     "details": res
                 }
-            except Exception as e:
+            except Exception:
                 return {"status": "success", "message": "⚡ [SCHEDULER] Immediate shutdown initiated."}
 
         # Action: Snooze Waste Alerts

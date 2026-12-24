@@ -119,59 +119,68 @@ class IdleWorkloadDetector:
         if aws_session:
             try:
                 cw = aws_session.client("cloudwatch", region_name=region)
-                period = 300 if window_minutes <= 180 else 900  # 5-min or 15-min buckets
+                period = 60 if window_minutes <= 15 else (300 if window_minutes <= 180 else 900)
 
-                queries = [
-                    {
-                        "Id": "cpu",
-                        "MetricStat": {
-                            "Metric": {
-                                "Namespace": "AWS/EC2",
-                                "MetricName": "CPUUtilization",
-                                "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]
-                            },
-                            "Period": period,
-                            "Stat": "Average"
+                def _fetch_cw(cw_start: datetime, cw_period: int):
+                    queries = [
+                        {
+                            "Id": "cpu",
+                            "MetricStat": {
+                                "Metric": {
+                                    "Namespace": "AWS/EC2",
+                                    "MetricName": "CPUUtilization",
+                                    "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]
+                                },
+                                "Period": cw_period,
+                                "Stat": "Average"
+                            }
+                        },
+                        {
+                            "Id": "net_in",
+                            "MetricStat": {
+                                "Metric": {
+                                    "Namespace": "AWS/EC2",
+                                    "MetricName": "NetworkIn",
+                                    "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]
+                                },
+                                "Period": cw_period,
+                                "Stat": "Average"
+                            }
+                        },
+                        {
+                            "Id": "net_out",
+                            "MetricStat": {
+                                "Metric": {
+                                    "Namespace": "AWS/EC2",
+                                    "MetricName": "NetworkOut",
+                                    "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]
+                                },
+                                "Period": cw_period,
+                                "Stat": "Average"
+                            }
                         }
-                    },
-                    {
-                        "Id": "net_in",
-                        "MetricStat": {
-                            "Metric": {
-                                "Namespace": "AWS/EC2",
-                                "MetricName": "NetworkIn",
-                                "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]
-                            },
-                            "Period": period,
-                            "Stat": "Average"
-                        }
-                    },
-                    {
-                        "Id": "net_out",
-                        "MetricStat": {
-                            "Metric": {
-                                "Namespace": "AWS/EC2",
-                                "MetricName": "NetworkOut",
-                                "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]
-                            },
-                            "Period": period,
-                            "Stat": "Average"
-                        }
+                    ]
+                    resp = cw.get_metric_data(
+                        MetricDataQueries=queries,
+                        StartTime=cw_start,
+                        EndTime=now
+                    )
+                    by_id = {
+                        r["Id"]: dict(zip(r.get("Timestamps", []), r.get("Values", [])))
+                        for r in resp.get("MetricDataResults", [])
                     }
-                ]
+                    ts_list = sorted(list(set(ts for d in by_id.values() for ts in d.keys())))
+                    return by_id, ts_list
 
-                res = cw.get_metric_data(
-                    MetricDataQueries=queries,
-                    StartTime=start_time,
-                    EndTime=now
-                )
+                data_by_id, all_ts = _fetch_cw(start_time, period)
+                # EC2 Basic Monitoring publishes in 5-min buckets; widen lookback for short test windows
+                if not all_ts and window_minutes <= 10:
+                    fallback_start = now - timedelta(minutes=15)
+                    data_by_id, all_ts = _fetch_cw(fallback_start, 60)
+                    if not all_ts:
+                        data_by_id, all_ts = _fetch_cw(fallback_start, 300)
+                        period = 300
 
-                data_by_id = {
-                    r["Id"]: dict(zip(r.get("Timestamps", []), r.get("Values", [])))
-                    for r in res.get("MetricDataResults", [])
-                }
-
-                all_ts = sorted(list(set(ts for d in data_by_id.values() for ts in d.keys())))
                 if all_ts:
                     points = []
                     for ts in all_ts:
@@ -239,6 +248,8 @@ class IdleWorkloadDetector:
         meta = instance_meta or {}
         state = meta.get("state", "running")
         instance_type = meta.get("instance_type", meta.get("type", "t3.medium"))
+        region = meta.get("region", "us-east-1")
+        tags = meta.get("tags") if isinstance(meta.get("tags"), dict) else {}
         monthly_cost = float(meta.get("cost", 30.40))
 
         # Stopped / Terminated instances are already off
@@ -250,7 +261,12 @@ class IdleWorkloadDetector:
                 "reason": f"Instance is not running (state: {state})"
             }
 
-        points = self.get_instance_telemetry_series(instance_id, window_minutes=win_mins, instance_meta=meta)
+        points = self.get_instance_telemetry_series(
+            instance_id,
+            window_minutes=win_mins,
+            region=region,
+            instance_meta=meta
+        )
 
         # If no telemetry points at all, check node summary metrics
         if not points:
@@ -309,6 +325,8 @@ class IdleWorkloadDetector:
             "instance_id": instance_id,
             "instance_name": meta.get("name", instance_id),
             "instance_type": instance_type,
+            "region": region,
+            "tags": tags,
             "state": state,
             "window_minutes": win_mins,
             "sample_count": len(points),
@@ -331,19 +349,19 @@ class IdleWorkloadDetector:
         cpu_threshold: Optional[float] = None,
         network_kbps_threshold: Optional[float] = None,
         grace_minutes: Optional[int] = None,
-        auto_dispatch_slack: bool = True
+        auto_dispatch_slack: bool = True,
+        dry_run: bool = True,
+        target_instance_id: Optional[str] = None,
+        reset_cooldown: bool = False,
+        webhook_url: Optional[str] = None,
+        channel: Optional[str] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Scans all discovered compute instances in parallel.
-        For every instance with sustained inactivity (> 2Hr):
-        1. Creates a scheduled job with status NOTIFYING and 10-minute grace period.
-        2. Dispatches interactive Slack Block Kit warning with 'Keep Running' and 'Stop Now' buttons.
+        Scans all discovered compute instances in parallel (or a single target_instance_id).
+        For every instance with sustained inactivity:
+        1. Creates a scheduled job with status NOTIFYING and configured grace period.
+        2. Dispatches interactive Slack Block Kit warning with 'Keep Running' and 'Turn Off Now' buttons.
         """
-        win_mins = window_minutes or self.default_window_minutes
-        cpu_thresh = cpu_threshold if cpu_threshold is not None else self.default_cpu_threshold
-        net_thresh = network_kbps_threshold if network_kbps_threshold is not None else self.default_network_kbps_threshold
-        grace_mins = grace_minutes or self.default_grace_minutes
-
         try:
             from services.scheduler_engine import scheduler_engine
             from services.notification_engine import notification_engine
@@ -352,17 +370,17 @@ class IdleWorkloadDetector:
             from backend.services.notification_engine import notification_engine
 
         cfg = notification_engine.get_config()
-        # Read from persisted rules if available
         rules = cfg.get("alert_rules", {})
-        win_mins = int(rules.get("idle_evaluation_window_minutes", win_mins))
-        cpu_thresh = float(rules.get("idle_cpu_threshold_percent", cpu_thresh))
-        net_thresh = float(rules.get("idle_network_threshold_kbps", net_thresh))
-        grace_mins = int(rules.get("grace_period_minutes", grace_mins))
+        # Explicit caller parameters always take precedence over persisted defaults
+        win_mins = max(1, int(window_minutes if window_minutes is not None else rules.get("idle_evaluation_window_minutes", self.default_window_minutes)))
+        cpu_thresh = float(cpu_threshold if cpu_threshold is not None else rules.get("idle_cpu_threshold_percent", self.default_cpu_threshold))
+        net_thresh = float(network_kbps_threshold if network_kbps_threshold is not None else rules.get("idle_network_threshold_kbps", self.default_network_kbps_threshold))
+        grace_mins = max(1, int(grace_minutes if grace_minutes is not None else rules.get("grace_period_minutes", self.default_grace_minutes)))
 
         inv = resolve_active_inventory()
         nodes_list = inv.get("compute", {}).get("nodes", []) or inv.get("nodes", [])
         db_nodes = _db().get("nodes", [])
-        
+
         seen_ids = set()
         nodes = []
         for n in list(nodes_list) + list(db_nodes):
@@ -371,10 +389,17 @@ class IdleWorkloadDetector:
                 seen_ids.add(nid)
                 nodes.append(n)
 
-        # Filter only running nodes
+        # Filter only running nodes (and optional target instance)
         running_nodes = [n for n in nodes if n.get("state") == "running"]
+        if target_instance_id:
+            running_nodes = [n for n in running_nodes if n.get("instance_id") == target_instance_id]
+        if reset_cooldown:
+            for n in running_nodes:
+                if n.get("instance_id"):
+                    self.reset_cooldown(n["instance_id"])
 
         triggered_results = []
+        active_aws_session = _build_aws_session()
 
         semaphore = asyncio.Semaphore(10)
 
@@ -403,17 +428,21 @@ class IdleWorkloadDetector:
 
             nid = res["instance_id"]
             node_name = res.get("instance_name", nid)
+            node_region = res.get("region", "us-east-1")
+            node_tags = res.get("tags", {})
             monthly_waste = res.get("monthly_waste_usd", 30.40)
             cpu_val = res.get("cpu_observed_avg", 0.0)
             net_val = res.get("network_observed_avg_kbps", 0.0)
 
             # 1. Register Job in SchedulerEngine
             local_now = datetime.now(timezone.utc)
+            expires_at = (local_now + timedelta(minutes=grace_mins)).isoformat()
+            mode_label = "TEST RUN (dry-run)" if dry_run else "LIVE SHUTDOWN"
             job = scheduler_engine._create_job_dict(
                 sched={"id": f"sched-idle-{nid}", "instance_id": nid},
                 action="STOP",
                 scheduled_at=local_now + timedelta(minutes=grace_mins),
-                reason=f"Sustained inactivity detected for {win_mins}m (CPU: {cpu_val}%, Net: {net_val} KB/s). 10-minute grace period active.",
+                reason=f"Sustained inactivity detected for {win_mins}m (CPU: {cpu_val}%, Net: {net_val} KB/s). {grace_mins}-minute grace period active. Mode: {mode_label}.",
                 initial_status="NOTIFYING"
             )
             job["execution_details"] = {
@@ -422,12 +451,22 @@ class IdleWorkloadDetector:
                 "network_observed_avg_kbps": net_val,
                 "monthly_waste_usd": monthly_waste,
                 "grace_period_minutes": grace_mins,
-                "expires_at": (local_now + timedelta(minutes=grace_mins)).isoformat()
+                "expires_at": expires_at,
+                "dry_run": bool(dry_run),
+                "region": node_region,
+                "tags": node_tags,
             }
+            if active_aws_session is not None:
+                scheduler_engine._job_sessions[job["id"]] = active_aws_session
             scheduler_engine._record_job(job)
 
             # Record cooldown
             self._alert_cooldowns[nid] = time.time()
+
+            override_urls = notification_engine.build_grace_period_override_urls(
+                job_id=job["id"],
+                dry_run=bool(dry_run),
+            )
 
             # 2. Dispatch Interactive Slack Block Kit alert
             slack_dispatched = False
@@ -439,14 +478,21 @@ class IdleWorkloadDetector:
                             "name": node_name,
                             "instance_id": nid,
                             "instance_type": res.get("instance_type", "t3.medium"),
+                            "region": node_region,
                             "cpu_observed": cpu_val,
                             "network_observed_kbps": net_val,
                             "window_minutes": win_mins,
                             "monthly_waste": monthly_waste,
-                            "grace_period_minutes": grace_mins
+                            "grace_period_minutes": grace_mins,
+                            "dry_run": bool(dry_run),
                         }
                     }
-                    dispatch_res = notification_engine.dispatch_event("grace_period", notif_data)
+                    dispatch_res = notification_engine.dispatch_event(
+                        "grace_period",
+                        notif_data,
+                        webhook_url=webhook_url,
+                        channel=channel,
+                    )
                     slack_dispatched = bool(dispatch_res.get("results", {}).get("slack", False))
                 except Exception as notif_err:
                     logger.warning(f"Failed to dispatch idle grace period alert for {nid}: {notif_err}")
@@ -454,7 +500,10 @@ class IdleWorkloadDetector:
             triggered_results.append({
                 **res,
                 "job_id": job["id"],
+                "dry_run": bool(dry_run),
+                "expires_at": expires_at,
                 "grace_period_minutes": grace_mins,
+                "override_urls": override_urls,
                 "slack_dispatched": slack_dispatched
             })
 

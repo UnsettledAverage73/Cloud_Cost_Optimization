@@ -237,10 +237,16 @@ async def send_teams_batch_finops_digest(payload: Optional[dict] = None):
 @router.post("/api/v2/notifications/scan-idle-cpu-and-alert")
 async def scan_idle_cpu_and_alert(payload: Optional[dict] = None):
     payload = payload or {}
-    win_mins = int(payload.get("window_minutes", 120))
-    cpu_thresh = float(payload.get("cpu_threshold_percent", payload.get("max_cpu_percent", 5.0)))
-    net_thresh = float(payload.get("network_threshold_kbps", 10.0))
-    grace_mins = int(payload.get("grace_period_minutes", 10))
+    win_mins = int(payload["window_minutes"]) if payload.get("window_minutes") is not None else None
+    raw_cpu = payload.get("cpu_threshold_percent", payload.get("max_cpu_percent"))
+    cpu_thresh = float(raw_cpu) if raw_cpu is not None else None
+    net_thresh = float(payload["network_threshold_kbps"]) if payload.get("network_threshold_kbps") is not None else None
+    grace_mins = int(payload["grace_period_minutes"]) if payload.get("grace_period_minutes") is not None else None
+    dry_run = bool(payload.get("dry_run", True))
+    target_instance_id = payload.get("instance_id") or payload.get("target_instance_id")
+    reset_cooldown = bool(payload.get("reset_cooldown", False))
+    webhook_url = payload.get("webhook_url") or None
+    channel = payload.get("channel") or None
 
     try:
         from services.idle_detector import idle_workload_detector
@@ -252,21 +258,36 @@ async def scan_idle_cpu_and_alert(payload: Optional[dict] = None):
         cpu_threshold=cpu_thresh,
         network_kbps_threshold=net_thresh,
         grace_minutes=grace_mins,
-        auto_dispatch_slack=True
+        auto_dispatch_slack=True,
+        dry_run=dry_run,
+        target_instance_id=target_instance_id,
+        reset_cooldown=reset_cooldown,
+        webhook_url=webhook_url,
+        channel=channel,
     )
 
     first = results[0] if results else {}
+    urls = first.get("override_urls") or {}
     return {
         "status": "success",
+        "dry_run": dry_run,
         "idle_nodes_detected": len(results),
         "dispatched": bool(first.get("slack_dispatched", False)),
         "destination": "Slack",
+        "job_id": first.get("job_id"),
         "instance_id": first.get("instance_id"),
         "instance_name": first.get("instance_name"),
+        "region": first.get("region"),
         "cpu_utilization": first.get("cpu_observed_avg"),
         "network_kbps": first.get("network_observed_avg_kbps"),
         "monthly_waste": first.get("monthly_waste_usd"),
-        "grace_period_minutes": grace_mins,
+        "window_minutes": first.get("window_minutes", win_mins),
+        "cpu_threshold_percent": first.get("cpu_threshold", cpu_thresh),
+        "grace_period_minutes": first.get("grace_period_minutes", grace_mins),
+        "expires_at": first.get("expires_at"),
+        "stop_now_url": urls.get("stop_now_url"),
+        "keep_running_url": urls.get("keep_running_url"),
+        "reason": first.get("reason"),
         "nodes": [r.get("instance_id") for r in results]
     }
 

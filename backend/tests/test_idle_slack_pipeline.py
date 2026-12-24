@@ -230,3 +230,89 @@ def test_verify_slack_actions_api_endpoint(client):
     assert data["status"] == "success"
     assert data["action_pipeline_test"]["actions_functional"] is True
     assert data["action_pipeline_test"]["job_status_transitioned_to_overridden"] is True
+
+
+def test_one_minute_idle_test_run_and_slack_off_button(client):
+    """Validates 1-min <5% CPU test scan honors overrides, formats test-run Slack card, and executes dry-run stop immediately on click."""
+    from urllib.parse import urlparse, parse_qs
+    from microservices.shared_state import _db
+
+    db = _db()
+    test_id = "i-test-1min-idle-slack"
+    db.setdefault("nodes", []).append({
+        "instance_id": test_id,
+        "name": "1m Idle Test Node",
+        "state": "running",
+        "region": "ap-south-1",
+        "type": "t3.micro",
+        "instance_type": "t3.micro",
+        "cost": 7.60,
+        "tags": {"Environment": "dev"},
+        "metrics": {"cpu_utilization_avg": 1.2, "network_kbps": 0.2},
+    })
+
+    try:
+        # 1. Trigger 1-minute <5% idle scan in test run (dry_run=True)
+        res = client.post("/api/v2/notifications/scan-idle-cpu-and-alert", json={
+            "instance_id": test_id,
+            "window_minutes": 1,
+            "cpu_threshold_percent": 5.0,
+            "grace_period_minutes": 1,
+            "dry_run": True,
+            "reset_cooldown": True,
+        })
+        assert res.status_code == 200
+        data = res.json()
+        assert data["dry_run"] is True
+        assert data["idle_nodes_detected"] == 1
+        assert data["instance_id"] == test_id
+        assert data["window_minutes"] == 1
+        assert data["grace_period_minutes"] == 1
+        assert data["job_id"]
+        assert data["stop_now_url"]
+        assert data["keep_running_url"]
+
+        # 2. Verify Slack Block Kit card copy and mode badge
+        jobs = scheduler_engine.list_jobs(limit=20)
+        job = next(j for j in jobs if j["id"] == data["job_id"])
+        card = notification_engine.format_slack_grace_period_alert(
+            job=job,
+            instance_details={
+                "name": "1m Idle Test Node",
+                "cpu_observed": 1.2,
+                "network_observed_kbps": 0.2,
+                "window_minutes": 1,
+                "grace_period_minutes": 1,
+                "dry_run": True,
+            },
+        )
+        card_text = json.dumps(card)
+        assert "currently in grace period" in card_text.lower()
+        assert "TEST RUN" in card_text
+        assert "1 min" in card_text
+        assert "0h" not in card_text
+
+        # 3. Invalid HMAC token must be rejected with 403
+        parsed = urlparse(data["stop_now_url"])
+        qs = parse_qs(parsed.query)
+        bad_res = client.get(
+            f"/api/v2/schedules/override?job_id={qs['job_id'][0]}&type=STOP_NOW&dry_run=true&expires={qs['expires'][0]}&token=badtoken"
+        )
+        assert bad_res.status_code == 403
+
+        # 4. Clicking signed 'Turn Off Now (Test Run)' URL executes dry-run stop immediately
+        click_path = f"{parsed.path}?{parsed.query}"
+        click_res = client.get(click_path)
+        assert click_res.status_code == 200
+        assert "TEST RUN" in click_res.text
+        assert "SUCCESS" in click_res.text
+        assert "Dry-run simulation succeeded" in click_res.text
+
+        updated_jobs = scheduler_engine.list_jobs(limit=20)
+        updated = next(j for j in updated_jobs if j["id"] == data["job_id"])
+        assert updated["status"] == "SUCCESS"
+        assert updated["execution_details"]["executor_result"]["dry_run"] is True
+        assert updated["execution_details"]["executor_result"]["status"] == "DRY_RUN_PASSED"
+    finally:
+        db["nodes"] = [n for n in db.get("nodes", []) if n.get("instance_id") != test_id]
+        idle_workload_detector.reset_cooldown(test_id)

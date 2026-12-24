@@ -218,38 +218,47 @@ export function SettingsView({
   }
 
   const [triggeringIdle, setTriggeringIdle] = useState(false)
+  const [idleTestRun, setIdleTestRun] = useState(true)
 
-  const triggerIdleAlert = async () => {
+  const triggerIdleAlert = async (overrideOpts?: { window_minutes?: number; grace_period_minutes?: number; dry_run?: boolean; reset_cooldown?: boolean }) => {
     setTriggeringIdle(true)
     setTestFeedback(null)
+    const winMins = overrideOpts?.window_minutes ?? Number(alertRules.idle_evaluation_window_minutes || 120)
+    const cpuThresh = Number(alertRules.idle_cpu_threshold_percent || 5.0)
+    const netThresh = Number(alertRules.idle_network_threshold_kbps || 10.0)
+    const graceMins = overrideOpts?.grace_period_minutes ?? Number(alertRules.grace_period_minutes || 10)
+    const dryRun = overrideOpts?.dry_run ?? idleTestRun
     try {
       const res = await fetch(apiUrl('/api/v2/notifications/scan-idle-cpu-and-alert'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          window_minutes: Number(alertRules.idle_evaluation_window_minutes || 120),
-          cpu_threshold_percent: Number(alertRules.idle_cpu_threshold_percent || 5.0),
-          network_threshold_kbps: Number(alertRules.idle_network_threshold_kbps || 10.0),
-          grace_period_minutes: Number(alertRules.grace_period_minutes || 10),
+          window_minutes: winMins,
+          cpu_threshold_percent: cpuThresh,
+          network_threshold_kbps: netThresh,
+          grace_period_minutes: graceMins,
+          dry_run: dryRun,
+          reset_cooldown: overrideOpts?.reset_cooldown ?? false,
           webhook_url: slackWebhookUrl || undefined,
           channel: slackChannel || undefined,
         }),
       })
       const data = await res.json()
+      const modeBadge = dryRun ? 'TEST RUN (dry-run)' : 'LIVE SHUTDOWN'
       if (data?.dispatched) {
         setTestFeedback({
           type: 'success',
-          message: `🚨 Real-time alert dispatched to ${data.destination || 'Slack'}! Detected low CPU (${data.cpu_utilization}%) & Network (${data.network_kbps} KB/s) on ${data.instance_name || data.instance_id}. 10-minute grace period active.`,
+          message: `🚨 Alert dispatched to ${data.destination || 'Slack'} [${modeBadge}]! Detected low CPU (${data.cpu_utilization}%) & Network (${data.network_kbps} KB/s) on ${data.instance_name || data.instance_id} (${winMins}m window, ${graceMins}m grace).`,
         })
       } else if (data?.idle_nodes_detected > 0) {
         setTestFeedback({
           type: 'success',
-          message: `⏳ Sustained idle detected on ${data.idle_nodes_detected} instance(s). 10-min grace period registered. (Slack webhook delivery: ${data.dispatched ? 'Delivered' : 'Check Slack credentials'})`,
+          message: `⏳ Idle detected on ${data.idle_nodes_detected} instance(s) [${modeBadge}] (${winMins}m window, ${graceMins}m grace). Slack webhook delivery: Not sent — check Slack webhook URL/token.`,
         })
       } else {
         setTestFeedback({
           type: 'success',
-          message: `✅ Fleet scan completed: No instances met the 2-hour continuous idle threshold (<${alertRules.idle_cpu_threshold_percent}% CPU, <${alertRules.idle_network_threshold_kbps} KB/s). Workloads are actively running!`,
+          message: `✅ Fleet scan completed [${modeBadge}]: No running instances matched <${cpuThresh}% CPU & <${netThresh} KB/s over ${winMins}m.`,
         })
       }
       fetchHistory()
@@ -481,7 +490,7 @@ export function SettingsView({
                     <div className="flex items-center gap-1.5">
                       <Input
                         type="number"
-                        min="15"
+                        min="1"
                         max="720"
                         value={alertRules.idle_evaluation_window_minutes || 120}
                         onChange={(e) => setAlertRules({ ...alertRules, idle_evaluation_window_minutes: Number(e.target.value) })}
@@ -539,7 +548,7 @@ export function SettingsView({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2 pt-1">
+                <div className="flex flex-col gap-1.5 pt-1">
                   <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground hover:text-foreground">
                     <input
                       type="checkbox"
@@ -548,6 +557,15 @@ export function SettingsView({
                       className="rounded border-border bg-background accent-sky-600 dark:accent-sky-400"
                     />
                     <span>Automatically execute safe shutdown if operator does not click 'Keep Running' before grace period expires</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer text-xs text-muted-foreground hover:text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={idleTestRun}
+                      onChange={(e) => setIdleTestRun(e.target.checked)}
+                      className="rounded border-border bg-background accent-amber-500"
+                    />
+                    <span>Test Run Mode (dry-run — simulate shutdown safely when clicking Turn Off in Slack)</span>
                   </label>
                 </div>
               </div>
@@ -595,12 +613,23 @@ export function SettingsView({
                 variant="outline"
                 size="sm"
                 className="border-border bg-card text-xs hover:bg-muted text-foreground font-medium"
-                onClick={triggerIdleAlert}
+                onClick={() => triggerIdleAlert()}
                 disabled={triggeringIdle}
-                title="Scan connected AWS EC2 instances for 2-hour idle CPU & Network and start 10-minute grace period"
+                title="Scan connected AWS EC2 instances using the configured idle window and grace period"
               >
                 {triggeringIdle ? <Loader2 className="mr-1 size-3 animate-spin" /> : <Zap className="mr-1 size-3 text-amber-500" />}
-                Run 2h Inactivity Scan
+                Run Inactivity Scan
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="border-amber-500/40 bg-card text-xs hover:bg-muted text-foreground font-semibold"
+                onClick={() => triggerIdleAlert({ window_minutes: 1, grace_period_minutes: 1, dry_run: true, reset_cooldown: true })}
+                disabled={triggeringIdle}
+                title="Run a 1-minute <5% CPU idle test in safe dry-run mode and send Slack grace-period buttons"
+              >
+                {triggeringIdle ? <Loader2 className="mr-1 size-3 animate-spin" /> : <Zap className="mr-1 size-3 text-amber-500" />}
+                Run 1m Idle Test (Dry-Run)
               </Button>
               <Button
                 variant="outline"

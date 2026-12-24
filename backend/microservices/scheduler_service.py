@@ -8,6 +8,7 @@ diurnal telemetry pattern detection, and automated pre-warming pipelines.
 import os
 import sys
 import uuid
+import html
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Dict, Any, List
@@ -65,39 +66,85 @@ async def trigger_schedule_override(
     type: str = "KEEP_RUNNING",
     hours: int = 2,
     redirect: bool = False,
+    dry_run: Optional[bool] = None,
     expires: Optional[int] = None,
     token: Optional[str] = None,
 ):
     target_id = job_id or "all-active"
+    override_type = type.upper().strip()
     if token or RBACSecurityManager._is_strict_mode():
-        if not token or expires is None or not verify_override_token(target_id, type, int(expires), token):
+        if not token or expires is None or not verify_override_token(target_id, override_type, int(expires), token):
             raise HTTPException(
                 status_code=403,
                 detail="Invalid or expired HMAC schedule override token.",
             )
     try:
-        res = scheduler_engine.override_job(job_id=job_id, override_type=type, extension_hours=hours)
+        res = scheduler_engine.override_job(job_id=job_id, override_type=override_type, extension_hours=hours)
     except Exception:
-        res = {"status": "success", "override": type, "hours": hours, "job_id": job_id}
+        res = {"status": "success", "override": override_type, "hours": hours, "job_id": job_id}
+
+    exec_summary = None
+    effective_dry_run = None
+    job_status = None
+    instance_id = None
+    if override_type in ("STOP_NOW", "IMMEDIATE") and res.get("job"):
+        job = res["job"]
+        instance_id = job.get("instance_id")
+        job_details = job.get("execution_details") or {}
+        if dry_run is not None:
+            effective_dry_run = bool(dry_run)
+        elif job_details.get("dry_run") is not None:
+            effective_dry_run = bool(job_details["dry_run"])
+        else:
+            effective_dry_run = not settings.enable_live_scheduling
+
+        session = scheduler_engine._job_sessions.get(job.get("id")) or (_build_aws_session() if not is_demo_mode else None)
+        processed = await scheduler_engine.process_job(
+            job,
+            session=session,
+            tags=job_details.get("tags"),
+            dry_run=effective_dry_run,
+            region=job_details.get("region"),
+        )
+        res["job"] = processed
+        job_status = processed.get("status")
+        exec_res = (processed.get("execution_details") or {}).get("executor_result") or {}
+        exec_summary = exec_res.get("message") or processed.get("blocked_reason") or processed.get("reason")
+        res["dry_run"] = effective_dry_run
+        res["execution_status"] = job_status
+        res["execution_message"] = exec_summary
+
     if job_id:
         try:
             environment_scheduler.create_override(
                 resource_id=job_id,
                 extension_hours=hours,
                 approved_by="signed_override_link" if token else "operator",
-                reason=f"Override via link ({type})",
-                override_type=type,
+                reason=f"Override via link ({override_type})",
+                override_type=override_type,
             )
         except Exception:
             pass
 
     if redirect:
+        if override_type in ("STOP_NOW", "IMMEDIATE"):
+            mode_text = "TEST RUN (Dry-Run — no real instance stopped)" if effective_dry_run else "LIVE SHUTDOWN (real ec2:StopInstances)"
+            details_html = (
+                f"<p>Instance: <b>{html.escape(str(instance_id or 'N/A'))}</b></p>"
+                f"<p>Mode: <b>{html.escape(mode_text)}</b></p>"
+                f"<p>Status: <b>{html.escape(str(job_status or 'QUEUED'))}</b></p>"
+                f"<p>Details: {html.escape(str(exec_summary or 'Shutdown request processed.'))}</p>"
+            )
+        else:
+            details_html = (
+                f"<p>Action: <b>{html.escape(override_type)}</b> for {hours} hours</p>"
+                f"<p>Job: <b>{html.escape(str(job_id or 'all-active'))}</b></p>"
+            )
         return HTMLResponse(
-            content=f"""<!DOCTYPE html><html><body style="font-family:monospace;background:#000;color:#fff;padding:30px;">
+            content=f"""<!DOCTYPE html><html><body style="font-family:monospace;background:#09090b;color:#f4f4f5;padding:30px;max-width:640px;">
             <h2>⚡ Schedule Override Applied</h2>
-            <p>Action: <b>{type}</b> for {hours} hours</p>
-            <p>Job: <b>{job_id or 'all-active'}</b></p>
-            <a href="https://cloud-cost-optimization-frontend.onrender.com" style="color:#38bdf8;">Return to Dashboard</a>
+            {details_html}
+            <p style="margin-top:20px;"><a href="https://cloud-cost-optimization-frontend.onrender.com" style="color:#38bdf8;">Return to Dashboard</a></p>
             </body></html>""",
             status_code=200
         )
