@@ -162,8 +162,10 @@ async def ingest_agent_telemetry(payload: dict):
                 "net_out_bytes": int(net.get("bytes_sent", 0)),
                 "packets_in": int(net.get("packets_recv", 0)),
                 "packets_out": int(net.get("packets_sent", 0)),
-                "cpu_credits": 144.0,
+                "cpu_credits": round(float(cpu.get("cpu_credits")), 1) if cpu.get("cpu_credits") is not None else None,
                 "is_guest_agent": True,
+                "is_real_cloudwatch": False,
+                "source": "guest_agent",
             }
             await telemetry_hub.broadcast_tick(resource_id, datapoint)
         except Exception:
@@ -191,8 +193,10 @@ async def ingest_agent_telemetry(payload: dict):
                 "net_out_bytes": int(net.get("bytes_sent", 0)),
                 "packets_in": int(net.get("packets_recv", 0)),
                 "packets_out": int(net.get("packets_sent", 0)),
-                "cpu_credits": 144.0,
+                "cpu_credits": round(float(cpu.get("cpu_credits")), 1) if cpu.get("cpu_credits") is not None else None,
                 "is_guest_agent": True,
+                "is_real_cloudwatch": False,
+                "source": "guest_agent",
             }
             await telemetry_hub.broadcast_tick(resource_id, datapoint)
             return {
@@ -298,29 +302,72 @@ async def get_telemetry_hypertable(resource_id: Optional[str] = None, limit: int
 
 
 @router.websocket("/ws/telemetry/{instance_id}")
-async def stream_instance_telemetry(websocket: WebSocket, instance_id: str):
-    aws_session = _build_aws_session()
-    aws_region = (_saved_credentials() or {}).get("region", "us-east-1") if _saved_credentials() else os.environ.get("AWS_REGION", "us-east-1")
-    await telemetry_hub.register_listener(instance_id, websocket, session=aws_session, region_name=aws_region)
+async def stream_instance_telemetry(websocket: WebSocket, instance_id: str, session_id: Optional[str] = None):
     try:
-        while True:
-            _ = await websocket.receive_text()
-    except (WebSocketDisconnect, Exception):
-        telemetry_hub.unregister_listener(instance_id, websocket)
+        from core.session_ctx import current_session_id
+    except ImportError:
+        from backend.core.session_ctx import current_session_id
+
+    token = current_session_id.set(session_id) if session_id else None
+    try:
+        aws_session = _build_aws_session()
+        node = next((n for n in _db().get("nodes", []) if n.get("instance_id") == instance_id), None)
+        aws_region = (
+            (node or {}).get("region")
+            or ((_saved_credentials() or {}).get("region") if _saved_credentials() else None)
+            or os.environ.get("AWS_REGION", "us-east-1")
+        )
+        inst_state = (node or {}).get("state")
+        await telemetry_hub.register_listener(
+            instance_id,
+            websocket,
+            session=aws_session,
+            region_name=aws_region,
+            instance_state=inst_state,
+        )
+        # Keep cached node state in sync if live EC2 lookup detected a state change
+        live_state = telemetry_hub.instance_states.get(instance_id)
+        if node and live_state and node.get("state") != live_state:
+            node["state"] = live_state
+        try:
+            while True:
+                _ = await websocket.receive_text()
+        except (WebSocketDisconnect, Exception):
+            telemetry_hub.unregister_listener(instance_id, websocket)
+    finally:
+        if token is not None:
+            current_session_id.reset(token)
 
 
 @router.get("/api/v2/telemetry/{instance_id}/live")
-async def get_live_instance_telemetry(instance_id: str):
+async def get_live_instance_telemetry(instance_id: str, hours: int = 2):
     aws_session = _build_aws_session()
-    aws_region = (_saved_credentials() or {}).get("region", "us-east-1") if _saved_credentials() else os.environ.get("AWS_REGION", "us-east-1")
-    telemetry_hub._seed_buffer_if_empty(instance_id, session=aws_session, region_name=aws_region)
-    pts = list(telemetry_hub.buffers.get(instance_id, []))
+    node = next((n for n in _db().get("nodes", []) if n.get("instance_id") == instance_id), None)
+    aws_region = (
+        (node or {}).get("region")
+        or ((_saved_credentials() or {}).get("region") if _saved_credentials() else None)
+        or os.environ.get("AWS_REGION", "us-east-1")
+    )
+    inst_state = (node or {}).get("state")
+    snapshot = telemetry_hub.refresh_from_real_sources(
+        instance_id,
+        session=aws_session,
+        region_name=aws_region,
+        instance_state=inst_state,
+        hours=hours,
+    )
+    if node and snapshot.get("instance_state") and node.get("state") != snapshot["instance_state"]:
+        node["state"] = snapshot["instance_state"]
+    pts = snapshot["datapoints"]
     return {
         "instance_id": instance_id,
         "region": aws_region,
+        "source": snapshot["source"],
+        "instance_state": snapshot["instance_state"],
+        "has_guest_agent": snapshot["has_guest_agent"],
         "ring_buffer_points": len(pts),
         "history": pts,
-        "datapoints": pts
+        "datapoints": pts,
     }
 
 
@@ -344,16 +391,16 @@ async def get_agent_fleet_status():
 
         fleet_nodes.append({
             "instance_id": inst_id,
-            "name": n.get("name", "EC2 Node"),
-            "instance_type": n.get("instance_type") or n.get("type") or "t3.micro",
-            "state": n.get("state", "running"),
+            "name": n.get("name", inst_id),
+            "instance_type": n.get("instance_type") or n.get("type") or "unknown",
+            "state": n.get("state", "unknown"),
             "region": n.get("region", "us-east-1"),
             "streaming": is_streaming,
             "latest_metrics": latest_tick or {
-                "cpu": n.get("cpu_utilization", 0.0),
-                "mem": 0.0,
-                "disk": 0.0,
-                "net_in_bytes": 0,
+                "cpu": n.get("cpu_utilization"),
+                "mem": None,
+                "disk": None,
+                "net_in_bytes": None,
                 "is_guest_agent": False
             }
         })
@@ -386,24 +433,11 @@ async def list_agent_hosts():
             }
         finally:
             session.close()
-    except Exception:
-        nodes = _db().get("nodes", [])
+    except Exception as exc:
         return {
-            "count": len(nodes),
-            "hosts": [
-                {
-                    "resource_id": n.get("instance_id", "host-local"),
-                    "name": n.get("name", "local-node"),
-                    "service": "host-agent",
-                    "region": "us-east-1",
-                    "status": "active",
-                    "metrics": {
-                        "cpu_percent": n.get("cpu_utilization", 15.0),
-                        "memory_percent": n.get("memory_utilization", 25.0)
-                    }
-                }
-                for n in nodes
-            ]
+            "count": 0,
+            "hosts": [],
+            "message": f"Host-agent database unavailable: {exc}",
         }
 
 

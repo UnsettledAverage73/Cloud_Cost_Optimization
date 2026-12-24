@@ -1540,10 +1540,10 @@ class FinOpsNotificationEngine:
                 eval_res = FinOpsAnalyzer.evaluate(inv)
                 findings = eval_res.get("findings", [])
                 if not findings:
-                    findings = [
-                        {"resource_id": "i-0a106c14603cb65a0", "action": "migrate_graviton", "category": "Compute", "monthly_savings": 24.50},
-                        {"resource_id": "vol-00d9bb20516b3992b", "action": "upgrade_gp3", "category": "Storage", "monthly_savings": 8.00}
-                    ]
+                    return {
+                        "status": "skipped",
+                        "message": "No real FinOps findings available to generate a batch PR."
+                    }
                 pr_pkg = gitops_engine.create_batch_remediation_pr(
                     findings=findings,
                     repo_name=repo_name

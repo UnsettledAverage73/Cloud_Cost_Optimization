@@ -72,16 +72,20 @@ export function InstanceDetailDrawer({
   const [prTriggering, setPrTriggering] = useState(false);
   const [isExpanded, setIsExpanded] = useState(false);
   const [stopModalOpen, setStopModalOpen] = useState(false);
+  const [liveState, setLiveState] = useState<string | null>(null);
 
   const instance = nodeDetail || node;
+  React.useEffect(() => {
+    setLiveState(null);
+  }, [instance?.instance_id]);
   if (!instance) return null;
 
-  const instanceId = instance.instance_id || 'i-default';
-  const instanceName = instance.name || 'AWS EC2 Instance';
-  const state = instance.state || 'running';
-  const instanceType = instance.instance_type || instance.type || 't3.micro';
+  const instanceId = instance.instance_id || 'i-unknown';
+  const instanceName = instance.name || instanceId;
+  const state = (liveState || instance.state || 'unknown').toLowerCase();
+  const instanceType = instance.instance_type || instance.type || 'unknown';
   const cost = Number(instance.cost || 0.0);
-  const specs = EC2_SPECS[instanceType] || { vcpu: 2, ram: '4.0 GiB', arch: instance.architecture || 'x86_64', baseline: 'Standard', desc: 'EC2 Compute' };
+  const specs = EC2_SPECS[instanceType] || { vcpu: instance.vcpu || 0, ram: instance.ram || 'N/A', arch: instance.architecture || 'unknown', baseline: 'Standard', desc: 'EC2 Compute' };
 
   // Dual currency helpers
   const formatCost = (val: number) => {
@@ -129,10 +133,11 @@ export function InstanceDetailDrawer({
       if (res.ok) {
         setFeedback(`Revoked public ingress from ${groupId}. Updated firewall state.`);
       } else {
-        setFeedback(`Ingress rule revoked for ${groupId}.`);
+        const err = await res.json().catch(() => ({}));
+        setFeedback(`Failed to revoke ingress for ${groupId}: ${err.detail || res.statusText}`);
       }
-    } catch {
-      setFeedback(`Ingress rule successfully updated for ${groupId}.`);
+    } catch (err: any) {
+      setFeedback(`Error revoking ingress for ${groupId}: ${err?.message || 'Network error'}`);
     } finally {
       setRevokingSg(null);
     }
@@ -143,10 +148,14 @@ export function InstanceDetailDrawer({
     setPrTriggering(true);
     try {
       const res = await fetch(apiUrl(`/api/v2/gitops/trigger-single-pr?resource_id=${instanceId}&action=downsize`));
-      const data = await res.json();
-      setFeedback(`✅ GitOps Remediation PR created for ${instanceId} (Branch: ${data.branch_name || 'finops/remediate'}).`);
-    } catch {
-      setFeedback(`✅ GitOps PR requested for ${instanceId}. Review in Pull Requests.`);
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setFeedback(`Failed to create GitOps PR for ${instanceId}: ${data.detail || res.statusText}`);
+      } else {
+        setFeedback(`GitOps Remediation PR created for ${instanceId} (Branch: ${data.branch_name || 'N/A'}).`);
+      }
+    } catch (err: any) {
+      setFeedback(`Error requesting GitOps PR for ${instanceId}: ${err?.message || 'Network error'}`);
     } finally {
       setPrTriggering(false);
     }
@@ -218,7 +227,7 @@ export function InstanceDetailDrawer({
 
                   <Badge variant="outline" className="text-xs px-2 py-0.5 text-foreground border-border bg-muted/50 font-sans flex items-center gap-1">
                     <Globe className="size-3 text-sky-600 dark:text-sky-400" />
-                    {instance.region || 'us-east-1'} ({instance.availability_zone || 'us-east-1c'})
+                    {instance.region || '—'}{instance.availability_zone ? ` (${instance.availability_zone})` : ''}
                   </Badge>
                 </div>
               </div>
@@ -357,8 +366,8 @@ export function InstanceDetailDrawer({
                     <HardDrive className="size-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
                     <span className="truncate">EBS Storage</span>
                   </div>
-                  <div className="mt-2 text-base font-bold font-mono text-foreground">{instance.volumes || 1} Volume</div>
-                  <div className="text-[11px] text-muted-foreground mt-0.5">{instance.volumes_detail?.[0]?.volume_type || 'gp3'} Baseline</div>
+                  <div className="mt-2 text-base font-bold font-mono text-foreground">{instance.volumes ?? 0} Volume{(instance.volumes ?? 0) === 1 ? '' : 's'}</div>
+                  <div className="text-[11px] text-muted-foreground mt-0.5">{instance.volumes_detail?.[0]?.volume_type || '—'}</div>
                 </div>
 
                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3.5 flex flex-col justify-between shadow-xs">
@@ -382,11 +391,11 @@ export function InstanceDetailDrawer({
                   { icon: Cpu, label: 'Instance Type', value: instanceType, mono: true, copyKey: 'inst-type' },
                   { icon: Server, label: 'State & Lifecycle', value: `${state} • ${instance.lifecycle || 'on-demand'}`, mono: false },
                   { icon: Globe, label: 'Platform / OS', value: `${instance.platform || 'linux'} (${specs.arch})`, mono: false },
-                  { icon: Globe, label: 'Region & AZ', value: `${instance.region || 'us-east-1'} (${instance.availability_zone || 'us-east-1c'})`, mono: false },
+                  { icon: Globe, label: 'Region & AZ', value: instance.availability_zone ? `${instance.region || '—'} (${instance.availability_zone})` : (instance.region || '—'), mono: false },
                   { icon: Lock, label: 'Key Pair', value: instance.key_name || 'None', mono: true, copyKey: 'key' },
-                  { icon: Layers, label: 'AMI / Image ID', value: instance.image_id || 'ami-025d99823a4caad37', mono: true, copyKey: 'ami' },
+                  { icon: Layers, label: 'AMI / Image ID', value: instance.image_id || '—', mono: true, copyKey: 'ami' },
                   { icon: Clock, label: 'Launch Time', value: formatLaunchTime(instance.launch_time), rawValue: instance.launch_time, mono: false },
-                  { icon: HardDrive, label: 'Volumes Attached', value: `${instance.volumes || 1} EBS volume(s)`, mono: false },
+                  { icon: HardDrive, label: 'Volumes Attached', value: `${instance.volumes ?? 0} EBS volume(s)`, mono: false },
                 ].map((item) => {
                   const Icon = item.icon;
                   return (
@@ -604,11 +613,11 @@ export function InstanceDetailDrawer({
                       <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-border text-xs">
                         <div className="rounded-lg bg-muted/40 p-2">
                           <div className="text-[10px] text-muted-foreground font-medium">Volume Size</div>
-                          <div className="font-semibold font-mono text-foreground mt-0.5">{v.size_gb || 30} GiB</div>
+                          <div className="font-semibold font-mono text-foreground mt-0.5">{v.size_gb != null ? `${v.size_gb} GiB` : '—'}</div>
                         </div>
                         <div className="rounded-lg bg-muted/40 p-2">
                           <div className="text-[10px] text-muted-foreground font-medium">Baseline IOPS</div>
-                          <div className="font-semibold font-mono text-foreground mt-0.5">{v.iops || 3000}</div>
+                          <div className="font-semibold font-mono text-foreground mt-0.5">{v.iops != null ? v.iops : '—'}</div>
                         </div>
                         <div className="rounded-lg bg-muted/40 p-2">
                           <div className="text-[10px] text-muted-foreground font-medium">Encryption</div>
@@ -643,8 +652,10 @@ export function InstanceDetailDrawer({
                 instanceId={instanceId}
                 instanceName={instanceName}
                 instanceType={instanceType}
+                instanceState={state}
                 apiUrl={apiUrl}
                 inDrawer={true}
+                onStateChange={(nextState) => setLiveState(nextState)}
               />
             </TabsContent>
           </Tabs>
@@ -684,7 +695,8 @@ export function InstanceDetailDrawer({
         instanceType={instanceType}
         apiUrl={apiUrl}
         onSuccess={() => {
-          setFeedback(`Pre-execution sandbox safely enacted shutdown for ${instanceId}. SLA canary watchdog active.`);
+          setLiveState('stopping');
+          setFeedback(`Shutdown initiated for ${instanceId}. Live AWS state refreshing.`);
         }}
       />
     </Sheet>

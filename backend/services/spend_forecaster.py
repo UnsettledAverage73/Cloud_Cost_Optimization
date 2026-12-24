@@ -144,33 +144,56 @@ class FinOpsSpendForecaster:
         monthly_budget: float = 100.0
     ) -> Dict[str, Any]:
         """
-        Constructs a realistic run-rate forecast directly from active inventory spend.
+        Constructs a run-rate forecast strictly from real billing history (daily_spend)
+        or observed inventory monthly run-rate — zero fabricated sine waves or placeholder totals.
         """
+        raw_daily = inventory.get("daily_spend") or []
+        real_daily = []
+        for item in raw_daily:
+            if isinstance(item, dict):
+                val = item.get("aws")
+                if val is None:
+                    val = item.get("amount")
+                if val is not None and float(val) >= 0:
+                    real_daily.append(round(float(val), 2))
+            elif isinstance(item, (int, float)) and float(item) >= 0:
+                real_daily.append(round(float(item), 2))
+
         summary_spend = inventory.get("summary", {}).get("estimated_monthly_spend")
         if summary_spend is None:
             nodes = inventory.get("compute", {}).get("nodes") or inventory.get("nodes", [])
             vols = inventory.get("ec2_other_resources", {}).get("ebs_volumes") or inventory.get("ebs_volumes", [])
-            summary_spend = sum(float(n.get("cost", 7.60)) for n in nodes) + sum(float(v.get("cost", 0.80)) for v in vols)
-        if not summary_spend or summary_spend <= 0:
-            summary_spend = 74.16
+            summary_spend = sum(float(n.get("cost") or 0.0) for n in nodes) + sum(float(v.get("cost") or 0.0) for v in vols)
+        summary_spend = float(summary_spend or 0.0)
 
-        daily_baseline = summary_spend / 30.0
+        if real_daily:
+            mtd_spend = round(sum(real_daily), 2)
+            result = self.forecast_spend(
+                daily_history=real_daily,
+                forecast_days=forecast_days,
+                monthly_budget=monthly_budget,
+                mtd_spend=mtd_spend,
+            )
+            result["data_source"] = "billing_history"
+        elif summary_spend > 0:
+            daily_baseline = round(summary_spend / 30.0, 2)
+            flat_history = [daily_baseline] * 14
+            result = self.forecast_spend(
+                daily_history=flat_history,
+                forecast_days=forecast_days,
+                monthly_budget=monthly_budget,
+                mtd_spend=round(daily_baseline * 14, 2),
+            )
+            result["data_source"] = "inventory_run_rate"
+        else:
+            result = self.forecast_spend(
+                daily_history=[],
+                forecast_days=forecast_days,
+                monthly_budget=monthly_budget,
+                mtd_spend=0.0,
+            )
+            result["data_source"] = "no_data"
 
-        # Construct 14-day history with realistic minor variance
-        synthetic_history = [
-            round(daily_baseline * (1.0 + (math.sin(i * 0.7) * 0.05)), 2)
-            for i in range(14)
-        ]
-
-        # Assume 15 days elapsed in billing cycle
-        mtd_spend = round(sum(synthetic_history), 2)
-
-        result = self.forecast_spend(
-            daily_history=synthetic_history,
-            forecast_days=forecast_days,
-            monthly_budget=monthly_budget,
-            mtd_spend=mtd_spend
-        )
         result["inventory_monthly_spend"] = round(summary_spend, 2)
         return result
 

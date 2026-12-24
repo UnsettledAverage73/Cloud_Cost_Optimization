@@ -6,7 +6,7 @@ import {
 } from '@/lib/heatmap'
 
 describe('Per-Instance Utilization Heatmaps', () => {
-  it('generates a deterministic 7x24 thermal matrix and 24h strip for running instances', () => {
+  it('returns an honest empty 7x24 matrix with zero fabricated metrics until live data loads', () => {
     const hm = buildFallbackInstanceHeatmap(
       {
         instance_id: 'i-abc123',
@@ -23,13 +23,19 @@ describe('Per-Instance Utilization Heatmaps', () => {
     expect(hm.instance_id).toBe('i-abc123')
     expect(hm.department).toBe('Developers')
     expect(hm.os_distro).toBe('Ubuntu')
+    expect(hm.source).toBe('no_data')
     expect(hm.matrix_7x24).toHaveLength(7)
     hm.matrix_7x24.forEach((row) => {
       expect(row.cells).toHaveLength(24)
+      expect(row.cells[0].cpu).toBeNull()
+      expect(row.cells[0].mem).toBeNull()
     })
     expect(hm.hourly_strip).toHaveLength(24)
     expect(hm.summary.total_hours).toBe(168)
-    expect(hm.summary.avg_cpu).toBeGreaterThan(0)
+    expect(hm.summary.observed_hours).toBe(0)
+    expect(hm.summary.avg_cpu).toBe(0)
+    expect(hm.summary.avg_mem).toBeNull()
+    expect(getThermalLabel(null, 'cpu')).toBe('No Data')
   })
 
   it('zeros CPU and marks stopped instances accurately', () => {

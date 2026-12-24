@@ -145,11 +145,11 @@ async def deploy_agent_via_ssm(payload: Optional[Dict[str, Any]] = None):
     session = _build_aws_session()
     if is_demo_mode or not session:
         return {
-            "status": "success",
-            "mode": "simulation",
-            "command_id": "cmd-simulated-ssm-run-12345",
+            "status": "error",
+            "mode": "unconnected",
+            "command_id": None,
             "dispatched_instances": instance_ids,
-            "message": f"Simulated SSM installation command dispatched across {len(instance_ids)} instance(s)."
+            "message": "No active AWS session connected. Connect an AWS account with SSM permissions to deploy agents."
         }
 
     try:
@@ -171,12 +171,12 @@ async def deploy_agent_via_ssm(payload: Optional[Dict[str, Any]] = None):
         }
     except Exception as e:
         return {
-            "status": "partial",
-            "mode": "fallback_simulation",
-            "command_id": f"cmd-fallback-{instance_ids[0]}",
+            "status": "error",
+            "mode": "ssm_error",
+            "command_id": None,
             "dispatched_instances": instance_ids,
             "error": str(e),
-            "remediation_hint": "Instance may lack AmazonSSMManagedInstanceCore IAM role. Use /api/v2/agent/attach-ssm-role or manual installation."
+            "remediation_hint": "Instance may lack AmazonSSMManagedInstanceCore IAM role or SSM Agent connectivity. Install manually via SSH."
         }
 
 
@@ -191,17 +191,19 @@ async def attach_ssm_role_to_instances(payload: Optional[Dict[str, Any]] = None)
     session = _build_aws_session()
     if is_demo_mode or not session:
         return {
-            "status": "success",
-            "mode": "simulation",
-            "message": f"Simulated attaching SSM IAM instance profile to {len(instance_ids)} instance(s)."
+            "status": "error",
+            "mode": "unconnected",
+            "message": "No active AWS session connected. Connect an AWS account with IAM permissions to attach AmazonSSMManagedInstanceCore."
         }
 
-    return {
-        "status": "success",
-        "mode": "live_aws",
-        "profile_name": "CloudPulseSSMInstanceProfile",
-        "instances_processed": instance_ids
-    }
+    raise HTTPException(
+        status_code=501,
+        detail=(
+            "Automatic IAM instance profile attachment is not enabled. "
+            "Attach the AWS-managed policy 'AmazonSSMManagedInstanceCore' to your EC2 instance role via AWS IAM/Terraform, "
+            "or install the CloudPulse agent manually via SSH."
+        ),
+    )
 
 
 # Standalone Microservice FastAPI App definition

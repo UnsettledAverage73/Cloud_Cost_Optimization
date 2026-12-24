@@ -58,20 +58,19 @@ def test_idle_detector_rejects_active_network_instance():
         "state": "running",
         "instance_type": "t3.medium",
         "cost": 30.40,
-        "metrics": {"cpu_utilization_avg": 2.0}
+        "metrics": {"cpu_utilization_avg": 2.0, "network_kbps": 18.5}
     }
 
-    # If network threshold is set to 0.001 KB/s, node with normal background traffic will not be flagged as dead idle
+    # Low CPU but active network traffic (> 10 KB/s threshold) must NOT trigger idle shutdown
     res = detector.evaluate_instance_idle(
         instance_id=instance_id,
         instance_meta=node_meta,
         window_minutes=120,
         cpu_threshold=5.0,
-        network_kbps_threshold=0.0001
+        network_kbps_threshold=10.0
     )
 
-    # Telemetry synthetic points generate ~0.05 KB/s, so threshold of 0.0001 must block it
-    assert res["network_observed_avg_kbps"] > 0.0001
+    assert res["network_observed_avg_kbps"] == 18.5
     assert res["is_idle"] is False
     assert res["qualifies_for_grace"] is False
 

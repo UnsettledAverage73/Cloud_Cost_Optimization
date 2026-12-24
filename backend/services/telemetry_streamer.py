@@ -1,154 +1,298 @@
 """
 CloudPulse Real-Time Telemetry Streaming Hub
-Maintains high-speed in-memory FIFO ring buffers (maxlen=120) per instance
-and broadcasts low-latency sub-second metric ticks to connected WebSocket clients.
-Supports both Hypervisor (Path A: AWS CloudWatch) and In-Guest Host Metrics (Path B: Agent Ingest).
+Maintains in-memory FIFO ring buffers (maxlen=120) per instance fed exclusively by:
+  - Path A: Real AWS CloudWatch hypervisor metrics (CPUUtilization, NetworkIn/Out, PacketsIn/Out, CPUCreditBalance)
+  - Path B: Real in-guest CloudPulse agent metrics ingested via POST /api/v2/agent/ingest (CPU, RAM, Disk, Network)
+Zero synthetic, random, or simulated datapoints are ever emitted.
 """
 
 import asyncio
-import math
-import random
+import logging
 from collections import defaultdict, deque
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Set, Any, Optional
+from typing import Dict, Set, Any, Optional, List, Tuple
 from fastapi import WebSocket
+
+logger = logging.getLogger("cloudpulse.telemetry_streamer")
+
+
+def fetch_real_aws_instance_state(
+    instance_id: str,
+    session: Optional[Any] = None,
+    region_name: str = "us-east-1",
+) -> Optional[str]:
+    """Queries live EC2 DescribeInstances for a single instance and returns its real AWS state."""
+    if session is None or not instance_id:
+        return None
+    try:
+        ec2 = session.client("ec2", region_name=region_name)
+        resp = ec2.describe_instances(InstanceIds=[instance_id])
+        reservations = resp.get("Reservations", [])
+        if reservations and reservations[0].get("Instances"):
+            return str(reservations[0]["Instances"][0].get("State", {}).get("Name", "")).lower() or None
+    except Exception as exc:
+        logger.debug(f"Live EC2 state lookup failed for {instance_id} in {region_name}: {exc}")
+    return None
 
 
 def fetch_real_aws_cloudwatch_datapoints(
     instance_id: str,
     session: Optional[Any] = None,
     region_name: str = "us-east-1",
-    hours: int = 2
-) -> list:
+    hours: int = 2,
+) -> List[Dict[str, Any]]:
     """
-    Path A: Extract Hypervisor metrics from AWS CloudWatch via Boto3 get_metric_data.
-    Queries:
-      - CPUUtilization (%)
-      - NetworkIn (Bytes)
-      - NetworkOut (Bytes)
-      - NetworkPacketsIn (Count)
-      - NetworkPacketsOut (Count)
-      - CPUCreditBalance
+    Path A: Extract real hypervisor metrics from AWS CloudWatch via Boto3 get_metric_data.
+    Never invents guest RAM, guest Disk, or default CPU credits when CloudWatch omits them.
     """
+    if session is None or not instance_id:
+        return []
     try:
-        import boto3
-
-        if session is None:
-            session = boto3.Session()
-
-        cw = session.client('cloudwatch', region_name=region_name)
+        cw = session.client("cloudwatch", region_name=region_name)
         now = datetime.now(timezone.utc)
-        start = now - timedelta(hours=hours)
+        start = now - timedelta(hours=max(1, hours))
+        period = 300 if hours <= 24 else 3600
 
         queries = [
-            {'Id': 'cpu', 'MetricStat': {'Metric': {'Namespace': 'AWS/EC2', 'MetricName': 'CPUUtilization', 'Dimensions': [{'Name': 'InstanceId', 'Value': instance_id}]}, 'Period': 300, 'Stat': 'Average'}},
-            {'Id': 'net_in', 'MetricStat': {'Metric': {'Namespace': 'AWS/EC2', 'MetricName': 'NetworkIn', 'Dimensions': [{'Name': 'InstanceId', 'Value': instance_id}]}, 'Period': 300, 'Stat': 'Average'}},
-            {'Id': 'net_out', 'MetricStat': {'Metric': {'Namespace': 'AWS/EC2', 'MetricName': 'NetworkOut', 'Dimensions': [{'Name': 'InstanceId', 'Value': instance_id}]}, 'Period': 300, 'Stat': 'Average'}},
-            {'Id': 'pkts_in', 'MetricStat': {'Metric': {'Namespace': 'AWS/EC2', 'MetricName': 'NetworkPacketsIn', 'Dimensions': [{'Name': 'InstanceId', 'Value': instance_id}]}, 'Period': 300, 'Stat': 'Average'}},
-            {'Id': 'pkts_out', 'MetricStat': {'Metric': {'Namespace': 'AWS/EC2', 'MetricName': 'NetworkPacketsOut', 'Dimensions': [{'Name': 'InstanceId', 'Value': instance_id}]}, 'Period': 300, 'Stat': 'Average'}},
-            {'Id': 'credits', 'MetricStat': {'Metric': {'Namespace': 'AWS/EC2', 'MetricName': 'CPUCreditBalance', 'Dimensions': [{'Name': 'InstanceId', 'Value': instance_id}]}, 'Period': 300, 'Stat': 'Average'}},
+            {"Id": "cpu", "MetricStat": {"Metric": {"Namespace": "AWS/EC2", "MetricName": "CPUUtilization", "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]}, "Period": period, "Stat": "Average"}},
+            {"Id": "net_in", "MetricStat": {"Metric": {"Namespace": "AWS/EC2", "MetricName": "NetworkIn", "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]}, "Period": period, "Stat": "Average"}},
+            {"Id": "net_out", "MetricStat": {"Metric": {"Namespace": "AWS/EC2", "MetricName": "NetworkOut", "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]}, "Period": period, "Stat": "Average"}},
+            {"Id": "pkts_in", "MetricStat": {"Metric": {"Namespace": "AWS/EC2", "MetricName": "NetworkPacketsIn", "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]}, "Period": period, "Stat": "Average"}},
+            {"Id": "pkts_out", "MetricStat": {"Metric": {"Namespace": "AWS/EC2", "MetricName": "NetworkPacketsOut", "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]}, "Period": period, "Stat": "Average"}},
+            {"Id": "credits", "MetricStat": {"Metric": {"Namespace": "AWS/EC2", "MetricName": "CPUCreditBalance", "Dimensions": [{"Name": "InstanceId", "Value": instance_id}]}, "Period": period, "Stat": "Average"}},
         ]
         res = cw.get_metric_data(MetricDataQueries=queries, StartTime=start, EndTime=now)
-        data_by_id = {r['Id']: dict(zip(r.get('Timestamps', []), r.get('Values', []))) for r in res.get('MetricDataResults', [])}
+        data_by_id = {
+            r["Id"]: dict(zip(r.get("Timestamps", []), r.get("Values", [])))
+            for r in res.get("MetricDataResults", [])
+        }
 
         all_timestamps = sorted(list(set(ts for d in data_by_id.values() for ts in d.keys())))
         if not all_timestamps:
             return []
 
-        points = []
+        points: List[Dict[str, Any]] = []
         for ts in all_timestamps:
+            cpu_raw = data_by_id.get("cpu", {}).get(ts)
+            net_in_raw = data_by_id.get("net_in", {}).get(ts)
+            net_out_raw = data_by_id.get("net_out", {}).get(ts)
+            pkts_in_raw = data_by_id.get("pkts_in", {}).get(ts)
+            pkts_out_raw = data_by_id.get("pkts_out", {}).get(ts)
+            credits_raw = data_by_id.get("credits", {}).get(ts)
+
+            # CloudWatch NetworkIn/Out and PacketsIn/Out are totals over the bucket period -> convert to per-second rate
             points.append({
-                'timestamp': ts.strftime('%H:%M:%S'),
-                'cpu': round(data_by_id.get('cpu', {}).get(ts, 0.0), 2),
-                'mem': 0.0,  # Hypervisors cannot inspect guest RAM without CWAgent or CloudPulse daemon
-                'disk': 0.0, # Hypervisors cannot inspect guest filesystem without CWAgent or CloudPulse daemon
-                'net_in_bytes': int(data_by_id.get('net_in', {}).get(ts, 0)),
-                'net_out_bytes': int(data_by_id.get('net_out', {}).get(ts, 0)),
-                'packets_in': int(data_by_id.get('pkts_in', {}).get(ts, 0)),
-                'packets_out': int(data_by_id.get('pkts_out', {}).get(ts, 0)),
-                'cpu_credits': round(data_by_id.get('credits', {}).get(ts, 864.0), 1),
-                'is_real_cloudwatch': True,
-                'is_guest_agent': False,
+                "timestamp": ts.strftime("%H:%M:%S"),
+                "iso_timestamp": ts.astimezone(timezone.utc).isoformat(),
+                "cpu": round(float(cpu_raw), 2) if cpu_raw is not None else None,
+                "mem": None,
+                "disk": None,
+                "net_in_bytes": round(float(net_in_raw) / period, 1) if net_in_raw is not None else None,
+                "net_out_bytes": round(float(net_out_raw) / period, 1) if net_out_raw is not None else None,
+                "packets_in": round(float(pkts_in_raw) / period, 1) if pkts_in_raw is not None else None,
+                "packets_out": round(float(pkts_out_raw) / period, 1) if pkts_out_raw is not None else None,
+                "cpu_credits": round(float(credits_raw), 1) if credits_raw is not None else None,
+                "is_real_cloudwatch": True,
+                "is_guest_agent": False,
+                "source": "cloudwatch",
             })
         return points
-    except Exception:
+    except Exception as exc:
+        logger.debug(f"CloudWatch get_metric_data failed for {instance_id} in {region_name}: {exc}")
+        return []
+
+
+def _fetch_real_db_agent_datapoints(instance_id: str, limit: int = 60) -> List[Dict[str, Any]]:
+    """Loads real guest-agent rows persisted in ResourceTelemetry (never fabricated)."""
+    try:
+        try:
+            from database.connection import SyncSessionLocal, is_operational_db_available
+            from database.models import ResourceTelemetry
+        except ImportError:
+            from backend.database.connection import SyncSessionLocal, is_operational_db_available
+            from backend.database.models import ResourceTelemetry
+
+        if not is_operational_db_available() or not SyncSessionLocal or not ResourceTelemetry:
+            return []
+
+        with SyncSessionLocal() as db_session:
+            rows = (
+                db_session.query(ResourceTelemetry)
+                .filter(ResourceTelemetry.resource_id == instance_id)
+                .order_by(ResourceTelemetry.time.desc())
+                .limit(limit * 3)
+                .all()
+            )
+            if not rows:
+                return []
+            grouped: Dict[str, Dict[str, Any]] = {}
+            for r in reversed(rows):
+                t_key = r.time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+                pt = grouped.setdefault(t_key, {
+                    "timestamp": r.time.astimezone(timezone.utc).strftime("%H:%M:%S"),
+                    "iso_timestamp": r.time.astimezone(timezone.utc).isoformat(),
+                    "cpu": None,
+                    "mem": None,
+                    "disk": None,
+                    "net_in_bytes": None,
+                    "net_out_bytes": None,
+                    "packets_in": None,
+                    "packets_out": None,
+                    "cpu_credits": None,
+                    "is_real_cloudwatch": False,
+                    "is_guest_agent": True,
+                    "source": "guest_agent",
+                })
+                name = (r.metric_name or "").lower()
+                if "cpu" in name:
+                    pt["cpu"] = round(float(r.val_avg), 2) if r.val_avg is not None else None
+                elif "mem" in name:
+                    pt["mem"] = round(float(r.val_avg), 2) if r.val_avg is not None else None
+                elif "disk" in name:
+                    pt["disk"] = round(float(r.val_avg), 2) if r.val_avg is not None else None
+            return list(grouped.values())[-limit:]
+    except Exception as exc:
+        logger.debug(f"DB telemetry lookup skipped for {instance_id}: {exc}")
         return []
 
 
 class TelemetryHub:
-    """Maintains high-speed ring buffers and broadcasts ticks to active UI clients."""
+    """Maintains ring buffers of strictly REAL telemetry and pushes live updates to WebSocket clients."""
 
     def __init__(self):
-        # Ring buffer: instance_id -> deque of last 120 datapoints
         self.buffers: Dict[str, deque] = defaultdict(lambda: deque(maxlen=120))
-        # Active WebSocket subscribers: instance_id -> set(WebSocket)
+        self.sources: Dict[str, str] = {}
+        self.instance_states: Dict[str, Optional[str]] = {}
         self.listeners: Dict[str, Set[WebSocket]] = defaultdict(set)
-        # Background simulation worker task
+        self._active_sessions: Dict[str, Tuple[Any, str]] = {}
         self._ticker_task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
 
-    def _seed_buffer_if_empty(self, instance_id: str, session: Optional[Any] = None, region_name: str = "us-east-1"):
-        """Populates historical points. Attempts real CloudWatch first, then falls back to realistic simulation."""
-        if len(self.buffers[instance_id]) == 0:
-            # 1. Attempt real CloudWatch extraction via Boto3 (Path A)
-            real_pts = fetch_real_aws_cloudwatch_datapoints(instance_id, session=session, region_name=region_name)
-            if real_pts:
-                for pt in real_pts:
-                    self.buffers[instance_id].append(pt)
-                return
+    def refresh_from_real_sources(
+        self,
+        instance_id: str,
+        session: Optional[Any] = None,
+        region_name: str = "us-east-1",
+        instance_state: Optional[str] = None,
+        hours: int = 2,
+    ) -> Dict[str, Any]:
+        """
+        Fetches strictly real telemetry from live AWS CloudWatch and/or real guest agent DB rows.
+        Returns metadata describing the exact source and state — never invents datapoints.
+        """
+        live_state = fetch_real_aws_instance_state(instance_id, session=session, region_name=region_name)
+        resolved_state = live_state or (instance_state.lower() if instance_state else None)
+        if resolved_state:
+            self.instance_states[instance_id] = resolved_state
 
-            # 2. Fallback to synthetic progression when AWS credentials not configured
-            now = datetime.now(timezone.utc)
-            base_cpu = 12.0 + (hash(instance_id) % 25)
-            base_mem = 42.0 + (hash(instance_id) % 30)
-            base_disk = 38.0 + (hash(instance_id) % 20)
+        existing_agent_pts = [p for p in self.buffers[instance_id] if p.get("is_guest_agent")]
+        if not existing_agent_pts:
+            existing_agent_pts = _fetch_real_db_agent_datapoints(instance_id)
 
-            for i in range(30, 0, -1):
-                past_time = datetime.fromtimestamp(now.timestamp() - (i * 3), timezone.utc)
-                cpu = max(1.5, min(95.0, base_cpu + math.sin(i * 0.4) * 8.0 + random.uniform(-2, 2)))
-                mem = max(5.0, min(92.0, base_mem + math.cos(i * 0.2) * 3.0))
-                disk = base_disk + (30 - i) * 0.05
-                net_in = max(1024, int(50000 + math.sin(i * 0.5) * 30000 + random.randint(0, 10000)))
-                net_out = max(512, int(25000 + math.cos(i * 0.5) * 15000 + random.randint(0, 5000)))
-                packets_in = int(net_in / 120)
-                packets_out = int(net_out / 140)
-                cpu_credits = max(10.0, 144.0 - (cpu * 0.5))
+        if existing_agent_pts:
+            # Preserve real agent points
+            buf = self.buffers[instance_id]
+            if not any(p.get("is_guest_agent") for p in buf):
+                buf.clear()
+                for pt in existing_agent_pts:
+                    buf.append(pt)
+            self.sources[instance_id] = "guest_agent"
+            return {
+                "source": "guest_agent",
+                "instance_state": resolved_state,
+                "has_guest_agent": True,
+                "datapoints": list(buf),
+            }
 
-                pt = {
-                    "timestamp": past_time.strftime("%H:%M:%S"),
-                    "cpu": round(cpu, 1),
-                    "mem": round(mem, 1),
-                    "disk": round(disk, 1),
-                    "net_in_bytes": net_in,
-                    "net_out_bytes": net_out,
-                    "packets_in": packets_in,
-                    "packets_out": packets_out,
-                    "cpu_credits": round(cpu_credits, 1),
-                    "is_guest_agent": True,
-                    "is_real_cloudwatch": False,
-                }
+        if resolved_state in ("stopped", "terminated", "shutting-down"):
+            # Clear stale running-instance CloudWatch buffers so stopped instances never look active
+            self.buffers[instance_id].clear()
+            self.sources[instance_id] = "stopped"
+            return {
+                "source": "stopped",
+                "instance_state": resolved_state,
+                "has_guest_agent": False,
+                "datapoints": [],
+            }
+
+        real_cw = fetch_real_aws_cloudwatch_datapoints(
+            instance_id,
+            session=session,
+            region_name=region_name,
+            hours=hours,
+        )
+        if real_cw:
+            self.buffers[instance_id].clear()
+            for pt in real_cw:
                 self.buffers[instance_id].append(pt)
+            self.sources[instance_id] = "cloudwatch"
+            return {
+                "source": "cloudwatch",
+                "instance_state": resolved_state,
+                "has_guest_agent": False,
+                "datapoints": list(self.buffers[instance_id]),
+            }
 
-    async def register_listener(self, instance_id: str, websocket: WebSocket, session: Optional[Any] = None, region_name: str = "us-east-1"):
-        """Registers a WebSocket listener and replays recent history."""
+        # No real CloudWatch or agent telemetry exists
+        self.buffers[instance_id].clear()
+        self.sources[instance_id] = "no_data"
+        return {
+            "source": "no_data",
+            "instance_state": resolved_state,
+            "has_guest_agent": False,
+            "datapoints": [],
+        }
+
+    def _seed_buffer_if_empty(
+        self,
+        instance_id: str,
+        session: Optional[Any] = None,
+        region_name: str = "us-east-1",
+        instance_state: Optional[str] = None,
+    ):
+        """Populates buffer from real CloudWatch or real agent storage only (zero synthetic fallback)."""
+        if len(self.buffers[instance_id]) == 0 or instance_state in ("stopped", "terminated"):
+            self.refresh_from_real_sources(
+                instance_id,
+                session=session,
+                region_name=region_name,
+                instance_state=instance_state,
+            )
+
+    async def register_listener(
+        self,
+        instance_id: str,
+        websocket: WebSocket,
+        session: Optional[Any] = None,
+        region_name: str = "us-east-1",
+        instance_state: Optional[str] = None,
+    ):
+        """Registers a WebSocket listener and sends current real telemetry snapshot."""
         await websocket.accept()
         self.listeners[instance_id].add(websocket)
+        if session is not None:
+            self._active_sessions[instance_id] = (session, region_name)
 
-        # Ensure buffer has initial points for instant rendering
-        self._seed_buffer_if_empty(instance_id, session=session, region_name=region_name)
+        snapshot = await asyncio.to_thread(
+            self.refresh_from_real_sources,
+            instance_id,
+            session,
+            region_name,
+            instance_state,
+        )
 
-        # Immediately replay recent points so graphs don't start empty
-        if self.buffers[instance_id]:
-            try:
-                await websocket.send_json({
-                    "type": "HISTORY",
-                    "instance_id": instance_id,
-                    "datapoints": list(self.buffers[instance_id])
-                })
-            except Exception:
-                self.listeners[instance_id].discard(websocket)
+        try:
+            await websocket.send_json({
+                "type": "HISTORY",
+                "instance_id": instance_id,
+                "source": snapshot["source"],
+                "instance_state": snapshot["instance_state"],
+                "has_guest_agent": snapshot["has_guest_agent"],
+                "datapoints": snapshot["datapoints"],
+            })
+        except Exception:
+            self.listeners[instance_id].discard(websocket)
 
-        # Ensure background ticker is running
         self.ensure_ticker()
 
     def unregister_listener(self, instance_id: str, websocket: WebSocket):
@@ -156,11 +300,14 @@ class TelemetryHub:
         self.listeners[instance_id].discard(websocket)
         if not self.listeners[instance_id]:
             self.listeners.pop(instance_id, None)
+            self._active_sessions.pop(instance_id, None)
 
     async def broadcast_tick(self, instance_id: str, datapoint: Dict[str, Any]):
-        """Appends a new metric tick and pushes to all connected browser tabs."""
+        """Appends a real ingested metric tick and pushes it to all connected clients."""
         datapoint["timestamp"] = datapoint.get("timestamp") or datetime.now(timezone.utc).strftime("%H:%M:%S")
         self.buffers[instance_id].append(datapoint)
+        if datapoint.get("is_guest_agent"):
+            self.sources[instance_id] = "guest_agent"
 
         listeners = list(self.listeners.get(instance_id, set()))
         if not listeners:
@@ -172,7 +319,10 @@ class TelemetryHub:
                 await ws.send_json({
                     "type": "TICK",
                     "instance_id": instance_id,
-                    "datapoint": datapoint
+                    "source": self.sources.get(instance_id, "guest_agent" if datapoint.get("is_guest_agent") else "cloudwatch"),
+                    "instance_state": self.instance_states.get(instance_id),
+                    "has_guest_agent": bool(datapoint.get("is_guest_agent")),
+                    "datapoint": datapoint,
                 })
             except Exception:
                 dead_sockets.add(ws)
@@ -180,45 +330,8 @@ class TelemetryHub:
         for dead in dead_sockets:
             self.listeners[instance_id].discard(dead)
 
-    def generate_next_tick(self, instance_id: str) -> Dict[str, Any]:
-        """Generates realistic metric progression from previous tick."""
-        prev = self.buffers[instance_id][-1] if self.buffers[instance_id] else None
-        prev_cpu = prev.get("cpu", 15.0) if prev else 15.0
-        prev_mem = prev.get("mem", 45.0) if prev else 45.0
-        prev_disk = prev.get("disk", 38.0) if prev else 38.0
-
-        cpu_delta = random.uniform(-3.5, 3.5)
-        if random.random() < 0.08:
-            cpu_delta += random.uniform(15.0, 35.0)
-        cpu = max(1.0, min(98.5, prev_cpu + cpu_delta))
-
-        mem_delta = random.uniform(-0.5, 0.6)
-        mem = max(10.0, min(94.0, prev_mem + mem_delta))
-
-        disk = round(prev_disk, 1)
-
-        net_in = max(512, int(45000 + (cpu * 800) + random.randint(-5000, 15000)))
-        net_out = max(256, int(22000 + (cpu * 400) + random.randint(-3000, 8000)))
-        packets_in = int(net_in / random.randint(110, 140))
-        packets_out = int(net_out / random.randint(120, 160))
-        cpu_credits = max(5.0, min(144.0, 144.0 - (cpu * 0.45) + random.uniform(-0.2, 0.2)))
-
-        return {
-            "timestamp": datetime.now(timezone.utc).strftime("%H:%M:%S"),
-            "cpu": round(cpu, 1),
-            "mem": round(mem, 1),
-            "disk": round(disk, 1),
-            "net_in_bytes": net_in,
-            "net_out_bytes": net_out,
-            "packets_in": packets_in,
-            "packets_out": packets_out,
-            "cpu_credits": round(cpu_credits, 1),
-            "is_guest_agent": True,
-            "is_real_cloudwatch": False,
-        }
-
     def ensure_ticker(self):
-        """Spawns the background telemetry ticker if not running."""
+        """Spawns the real CloudWatch refresh loop if not running."""
         try:
             loop = asyncio.get_running_loop()
             if self._ticker_task is None or self._ticker_task.done():
@@ -227,18 +340,43 @@ class TelemetryHub:
             pass
 
     async def _background_ticker_loop(self):
-        """Ticks telemetry for instances with active WebSocket subscribers."""
+        """Refreshes real AWS CloudWatch & live EC2 state every 60s for active subscribers (no fake ticks)."""
         while True:
             try:
+                await asyncio.sleep(60.0)
                 active_instances = [inst_id for inst_id, sockets in list(self.listeners.items()) if sockets]
                 for inst_id in active_instances:
-                    tick = self.generate_next_tick(inst_id)
-                    await self.broadcast_tick(inst_id, tick)
-                await asyncio.sleep(2.0)
+                    session_info = self._active_sessions.get(inst_id)
+                    if not session_info:
+                        continue
+                    session, region = session_info
+                    snapshot = await asyncio.to_thread(
+                        self.refresh_from_real_sources,
+                        inst_id,
+                        session,
+                        region,
+                        self.instance_states.get(inst_id),
+                    )
+                    listeners = list(self.listeners.get(inst_id, set()))
+                    dead = set()
+                    for ws in listeners:
+                        try:
+                            await ws.send_json({
+                                "type": "HISTORY",
+                                "instance_id": inst_id,
+                                "source": snapshot["source"],
+                                "instance_state": snapshot["instance_state"],
+                                "has_guest_agent": snapshot["has_guest_agent"],
+                                "datapoints": snapshot["datapoints"],
+                            })
+                        except Exception:
+                            dead.add(ws)
+                    for d in dead:
+                        self.listeners[inst_id].discard(d)
             except asyncio.CancelledError:
                 break
             except Exception:
-                await asyncio.sleep(2.0)
+                await asyncio.sleep(10.0)
 
 
 telemetry_hub = TelemetryHub()

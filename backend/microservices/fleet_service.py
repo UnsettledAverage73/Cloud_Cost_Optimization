@@ -640,25 +640,33 @@ async def get_fleet_summary(force_refresh: bool = False):
         vols = db.get("ebs_volumes", []) or db.get("ec2_other_resources", {}).get("ebs_volumes", [])
         eips = db.get("elastic_ips", []) or db.get("ec2_other_resources", {}).get("elastic_ips", [])
         focus_recs = FOCUSNormalizer.normalize_inventory(db)
+        total_spend = round(sum(float(n.get("cost") or 0.0) for n in nodes), 2)
+        total_waste = round(
+            sum(float(v.get("cost") or 0.0) for v in vols if v.get("is_orphaned"))
+            + sum(float(e.get("cost") or 3.65) for e in eips if e.get("is_unattached")),
+            2,
+        )
         return {
-            "total_accounts_registered": max(1, len(fleet_manager.accounts)),
-            "accounts_scanned": 1,
-            "successful_scans": 1,
+            "total_accounts_registered": len(fleet_manager.accounts),
+            "accounts_scanned": 1 if nodes or vols or eips else 0,
+            "successful_scans": 1 if nodes or vols or eips else 0,
             "failed_scans": 0,
-            "total_fleet_monthly_spend": sum(float(n.get("cost", 20.0)) for n in nodes),
-            "total_wasted_monthly_spend": sum(float(v.get("cost", 10.0)) for v in vols if v.get("is_orphaned")) + len(eips) * 3.65,
+            "total_fleet_monthly_spend": total_spend,
+            "total_wasted_monthly_spend": total_waste,
             "total_fleet_nodes": len(nodes),
             "total_fleet_volumes": len(vols),
             "total_fleet_eips": len(eips),
             "total_focus_records": len(focus_recs),
-            "scan_duration_seconds": 0.05,
-            "scanned_accounts": [{
-                "account_id": "default-account",
-                "account_name": "Primary Environment",
-                "status": "success",
-                "monthly_spend": 100.0,
-                "wasted_monthly_spend": 25.0
-            }]
+            "scan_duration_seconds": 0.0,
+            "scanned_accounts": [
+                {
+                    "account_id": (db.get("metadata") or {}).get("account_id") or "default",
+                    "account_name": (db.get("metadata") or {}).get("account_name") or "Active Session",
+                    "status": "success",
+                    "monthly_spend": total_spend,
+                    "wasted_monthly_spend": total_waste,
+                }
+            ] if (nodes or vols or eips) else [],
         }
     return summary
 

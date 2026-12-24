@@ -36,23 +36,24 @@ export function InstanceMiniHeatmapStrip({
   metric?: HeatmapMetricKey
 }) {
   const heatmap = useMemo(() => buildFallbackInstanceHeatmap(node, 1), [node])
+  const observed = heatmap.summary.observed_hours ?? 0
   return (
-    <div className="flex flex-col gap-1" title={`24h ${metric.toUpperCase()} thermal strip · Avg ${heatmap.summary.avg_cpu}%`}>
+    <div className="flex flex-col gap-1" title={observed > 0 ? `24h ${metric.toUpperCase()} · Avg ${heatmap.summary.avg_cpu}%` : 'No CloudWatch/agent data loaded yet'}>
       <div className="flex items-center gap-[2px]">
         {heatmap.hourly_strip.map((pt) => {
           const val = pt[metric]
           return (
             <span
               key={pt.hour}
-              title={`${pt.label} · CPU ${pt.cpu}% · Mem ${pt.mem}% · Disk ${pt.disk}%`}
+              title={`${pt.label} · CPU ${pt.cpu ?? 'N/A'} · Mem ${pt.mem ?? 'N/A'} · Disk ${pt.disk ?? 'N/A'}`}
               className={`h-3 w-1.5 rounded-[2px] border ${getThermalColorClass(val, metric)}`}
             />
           )
         })}
       </div>
       <div className="flex items-center justify-between text-[10px] font-mono text-muted-foreground">
-        <span>Avg {heatmap.summary.avg_cpu}%</span>
-        <span>Peak {heatmap.summary.max_cpu}%</span>
+        <span>{observed > 0 ? `Avg ${heatmap.summary.avg_cpu}%` : 'No data'}</span>
+        <span>{observed > 0 ? `Peak ${heatmap.summary.max_cpu}%` : heatmap.state}</span>
       </div>
     </div>
   )
@@ -107,9 +108,13 @@ export function InstanceHeatmapPanel({ node, apiUrl, compact = false }: Instance
             <Badge variant="outline" className="text-[10px] font-mono">
               {data.source === 'cloudwatch'
                 ? 'Live CloudWatch'
-                : data.source === 'telemetry_hub'
-                  ? 'Agent Stream'
-                  : 'Baseline Profile'}
+                : data.source === 'cloudwatch+guest_agent'
+                  ? 'CloudWatch + Agent'
+                  : data.source === 'guest_agent'
+                    ? 'Agent Stream'
+                    : data.source === 'stopped'
+                      ? 'Stopped'
+                      : 'No Data'}
             </Badge>
           </CardTitle>
           <p className="text-xs text-muted-foreground mt-0.5 font-mono">
@@ -155,7 +160,7 @@ export function InstanceHeatmapPanel({ node, apiUrl, compact = false }: Instance
               <Activity className="size-3 text-sky-500" />Avg CPU / Mem
             </div>
             <div className="font-mono text-sm font-bold mt-0.5">
-              {data.summary.avg_cpu}% / {data.summary.avg_mem}%
+              {data.summary.observed_hours ? `${data.summary.avg_cpu}%` : 'N/A'} / {data.summary.avg_mem !== null && data.summary.avg_mem !== undefined ? `${data.summary.avg_mem}%` : 'N/A'}
             </div>
           </div>
           <div className="rounded-lg border border-border bg-muted/30 p-2.5">
@@ -215,7 +220,7 @@ export function InstanceHeatmapPanel({ node, apiUrl, compact = false }: Instance
                       type="button"
                       onMouseEnter={() => setHovered({ day: row.day, cell })}
                       onFocus={() => setHovered({ day: row.day, cell })}
-                      title={`${row.day} ${cell.label} · ${activeMetric.label}: ${val}${activeMetric.unit}`}
+                      title={`${row.day} ${cell.label} · ${activeMetric.label}: ${val !== null && val !== undefined ? `${val}${activeMetric.unit}` : 'No Data'}`}
                       className={`h-5 w-full rounded-[3px] border transition-transform hover:scale-110 focus:outline-none focus:ring-1 focus:ring-sky-500 ${getThermalColorClass(val, metric)}`}
                     />
                   )
@@ -231,10 +236,10 @@ export function InstanceHeatmapPanel({ node, apiUrl, compact = false }: Instance
             {hovered ? (
               <span>
                 <strong className="text-foreground">{hovered.day} {hovered.cell.label}</strong> ·{' '}
-                CPU {hovered.cell.cpu}% · Mem {hovered.cell.mem}% · Disk {hovered.cell.disk}% · Net {hovered.cell.net_mb} MB ({getThermalLabel(hovered.cell[metric], metric)})
+                CPU {hovered.cell.cpu !== null ? `${hovered.cell.cpu}%` : 'N/A'} · Mem {hovered.cell.mem !== null ? `${hovered.cell.mem}%` : 'N/A'} · Disk {hovered.cell.disk !== null ? `${hovered.cell.disk}%` : 'N/A'} · Net {hovered.cell.net_mb !== null ? `${hovered.cell.net_mb} MB` : 'N/A'} ({getThermalLabel(hovered.cell[metric], metric)})
               </span>
             ) : (
-              <span>Hover or focus any hourly cell to inspect per-instance CPU, Memory, Disk, and Network load.</span>
+              <span>Hover or focus any hourly cell to inspect real per-instance metrics.</span>
             )}
           </div>
           <div className="flex items-center gap-2 text-[10px] text-muted-foreground shrink-0">

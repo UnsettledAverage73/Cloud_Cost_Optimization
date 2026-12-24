@@ -163,6 +163,23 @@ async def get_node_details(instance_id: str):
     node = next((n for n in nodes if n["instance_id"] == instance_id), None)
     if not node:
         raise HTTPException(status_code=404, detail="Instance ID not found")
+    # Sync real-time EC2 state directly from AWS so stopped/shutting-down instances never show stale "running"
+    session = _build_aws_session()
+    if session:
+        try:
+            try:
+                from services.telemetry_streamer import fetch_real_aws_instance_state
+            except ImportError:
+                from backend.services.telemetry_streamer import fetch_real_aws_instance_state
+            live_state = fetch_real_aws_instance_state(
+                instance_id,
+                session=session,
+                region_name=node.get("region") or "us-east-1",
+            )
+            if live_state and node.get("state") != live_state:
+                node["state"] = live_state
+        except Exception:
+            pass
     details = _normalize_node(node)
     attached_vols = set(node.get("attached_volume_ids") or [])
     details["volumes_detail"] = [
@@ -638,7 +655,7 @@ async def list_enterprise_policies():
 
 
 @router.post("/api/v2/policies/evaluate")
-async def evaluate_enterprise_policies(simulate: bool = True):
+async def evaluate_enterprise_policies(simulate: bool = False):
     inventory = resolve_active_inventory()
     eval_res = policy_guardrails_engine.evaluate_fleet(inventory, simulate_hyperscale=simulate)
     return eval_res

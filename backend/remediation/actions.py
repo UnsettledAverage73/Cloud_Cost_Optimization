@@ -367,6 +367,14 @@ class SafeRemediationExecutor:
         # Step 3: Stop instance
         stop_resp = ec2.stop_instances(InstanceIds=[instance_id])
         stopping = stop_resp.get("StoppingInstances", [])
+        # Immediately reflect new EC2 state in cached inventory so UI never stays stale at "running"
+        try:
+            from microservices.shared_state import _db
+            for n in _db().get("nodes", []):
+                if n.get("instance_id") == instance_id:
+                    n["state"] = "stopping"
+        except Exception:
+            pass
         return {
             "success": True,
             "action": "stop_instance",
@@ -386,6 +394,13 @@ class SafeRemediationExecutor:
             "FinOps:LastAction": "start_instance",
             "FinOps:RemediatedAt": datetime.now(timezone.utc).isoformat(),
         })
+        try:
+            from microservices.shared_state import _db
+            for n in _db().get("nodes", []):
+                if n.get("instance_id") == instance_id:
+                    n["state"] = "pending"
+        except Exception:
+            pass
         return {
             "success": True,
             "action": "start_instance",

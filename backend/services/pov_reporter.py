@@ -134,30 +134,32 @@ class PoVReporter:
     ) -> str:
         """Generates a complete, publication-grade single-file HTML audit report."""
         meta = inventory.get("metadata", {})
-        account_id = meta.get("account_id") or "582812122408"
+        account_id = meta.get("account_id") or "Not Connected"
         region = meta.get("region") or "us-east-1"
         audit_time = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
-        # Telemetry metrics & complete service asset extraction
+        # Real-time asset extraction only (no MOCK_DB fallback)
         raw_nodes = inventory.get("compute", {}).get("nodes") or inventory.get("nodes", [])
         ec2_other = inventory.get("ec2_other_resources", {})
         raw_volumes = ec2_other.get("ebs_volumes") or inventory.get("ebs_volumes", [])
         raw_eips = ec2_other.get("elastic_ips") or inventory.get("elastic_ips", [])
         raw_sgs = ec2_other.get("security_groups") or inventory.get("security_groups", [])
 
-        # Fallback to standard baseline if fleet data is completely empty
-        nodes = list(raw_nodes) if raw_nodes else list(MOCK_DB.get("nodes", []))
-        volumes = list(raw_volumes) if raw_volumes else list(MOCK_DB.get("ebs_volumes", []))
-        eips = list(raw_eips) if raw_eips else list(MOCK_DB.get("elastic_ips", []))
-        sgs = list(raw_sgs) if raw_sgs else list(MOCK_DB.get("security_groups", []))
+        nodes = list(raw_nodes)
+        volumes = list(raw_volumes)
+        eips = list(raw_eips)
+        sgs = list(raw_sgs)
 
-        # Spend calculations
+        # Real spend calculations only (never invent a $68.40 baseline)
         gross_monthly = inventory.get("summary", {}).get("estimated_monthly_spend")
-        if not gross_monthly:
-            gross_monthly = sum(n.get("cost", 0.0) for n in nodes) + sum(v.get("cost", 0.0) for v in volumes)
-            if gross_monthly == 0:
-                gross_monthly = 68.40
-            gross_monthly = round(gross_monthly, 2)
+        if gross_monthly is None:
+            gross_monthly = round(
+                sum(float(n.get("cost") or 0.0) for n in nodes)
+                + sum(float(v.get("cost") or 0.0) for v in volumes),
+                2,
+            )
+        else:
+            gross_monthly = round(float(gross_monthly), 2)
 
         gross_annual = round(gross_monthly * 12, 2)
 

@@ -198,7 +198,7 @@ class IdleWorkloadDetector:
             except Exception as cw_err:
                 logger.debug(f"CloudWatch query note for {instance_id}: {cw_err}")
 
-        # 3. Pull from instance_meta, active inventory, or local store
+        # 3. Only use explicit real metrics attached to the instance record (no invented defaults or jitter)
         candidates = []
         if instance_meta:
             candidates.append(instance_meta)
@@ -208,23 +208,24 @@ class IdleWorkloadDetector:
 
         for node in candidates:
             if node.get("instance_id") == instance_id:
-                m = node.get("metrics", {})
-                cpu_avg = float(m.get("cpu_utilization_avg", m.get("cpu_avg", 1.2)))
-                net_in = float(m.get("network_in_avg", 1024.0))
-                net_out = float(m.get("network_out_avg", 1024.0))
-                net_kbps = float(m.get("network_kbps", 0.05))
-                pts = []
-                intervals = max(4, window_minutes // 15)
-                for i in range(intervals):
-                    pt_time = now - timedelta(minutes=15 * (intervals - i))
-                    pts.append({
-                        "timestamp": pt_time.isoformat(),
-                        "cpu": max(0.1, round(cpu_avg + (0.1 * (i % 3 - 1)), 2)),
-                        "net_in_bytes": net_in,
-                        "net_out_bytes": net_out,
-                        "net_total_kbps": net_kbps
-                    })
-                return pts
+                m = node.get("metrics") or {}
+                raw_cpu = m.get("cpu_utilization_avg", m.get("cpu_avg"))
+                if raw_cpu is None:
+                    raw_cpu = node.get("cpu_utilization")
+                if raw_cpu is None:
+                    continue
+                cpu_avg = float(raw_cpu)
+                net_in = float(m.get("network_in_avg", 0.0) or 0.0)
+                net_out = float(m.get("network_out_avg", 0.0) or 0.0)
+                net_kbps = float(m.get("network_kbps", 0.0) or 0.0)
+                return [{
+                    "timestamp": now.isoformat(),
+                    "cpu": round(cpu_avg, 2),
+                    "net_in_bytes": net_in,
+                    "net_out_bytes": net_out,
+                    "net_total_kbps": net_kbps,
+                    "data_source": "node_metrics",
+                }]
 
         return []
 
@@ -268,23 +269,26 @@ class IdleWorkloadDetector:
             instance_meta=meta
         )
 
-        # If no telemetry points at all, check node summary metrics
+        # If no real telemetry points exist, never guess idle — fail safe
         if not points:
-            node_metrics = meta.get("metrics", {})
-            cpu_val = float(node_metrics.get("cpu_utilization_avg", 100.0))
-            is_idle = cpu_val < cpu_thresh
             return {
                 "instance_id": instance_id,
-                "is_idle": is_idle,
-                "qualifies_for_grace": is_idle,
+                "instance_name": meta.get("name", instance_id),
+                "instance_type": instance_type,
+                "region": region,
+                "tags": tags,
+                "state": state,
+                "is_idle": False,
+                "qualifies_for_grace": False,
                 "window_minutes": win_mins,
-                "cpu_observed_avg": cpu_val,
+                "cpu_observed_avg": None,
                 "cpu_threshold": cpu_thresh,
-                "network_observed_avg_kbps": 0.0,
+                "network_observed_avg_kbps": None,
                 "network_threshold_kbps": net_thresh,
                 "sample_count": 0,
+                "data_source": "no_data",
                 "monthly_waste_usd": monthly_cost,
-                "reason": f"Evaluated from static metrics: CPU {cpu_val:.2f}% (Threshold: {cpu_thresh}%)"
+                "reason": "No live CloudWatch or guest-agent telemetry available for this instance."
             }
 
         # Calculate metrics across the window

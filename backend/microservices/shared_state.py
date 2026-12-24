@@ -998,16 +998,16 @@ def _frontend_categorized_nodes(
 
 def _normalize_telemetry_points() -> List[dict]:
     points = []
-    for item in _db()["telemetry"]:
+    for item in _db().get("telemetry", []):
         points.append(
             {
-                "time": item["timestamp"],
-                "cpu": item["cpu_utilization"],
-                "mem": item["mem_used_percent"],
-                "netIn": item.get("net_in_mb", 0),
-                "netOut": item.get("net_out_mb", 0),
-                "read": round(item.get("net_in_mb", 0) * 0.08, 2),
-                "write": round(item.get("net_out_mb", 0) * 0.06, 2),
+                "time": item.get("timestamp"),
+                "cpu": item.get("cpu_utilization"),
+                "mem": item.get("mem_used_percent"),
+                "netIn": item.get("net_in_mb"),
+                "netOut": item.get("net_out_mb"),
+                "read": item.get("disk_read_mb"),
+                "write": item.get("disk_write_mb"),
             }
         )
     return points
@@ -1019,7 +1019,9 @@ def _live_instance_telemetry(instance_id: str, timeframe: str = "24h") -> Option
         return None
 
     try:
-        cloudwatch = session.client("cloudwatch", config=AWS_CLIENT_CONFIG)
+        node = next((n for n in _db().get("nodes", []) if n.get("instance_id") == instance_id), None)
+        region_name = (node or {}).get("region") or (_saved_credentials() or {}).get("region") or "us-east-1"
+        cloudwatch = session.client("cloudwatch", region_name=region_name, config=AWS_CLIENT_CONFIG)
         hours = {"1h": 1, "6h": 6, "24h": 24, "7d": 168}.get(timeframe, 24)
         end_time = datetime.now(timezone.utc)
         start_time = end_time - timedelta(hours=hours)
@@ -1060,18 +1062,15 @@ def _live_instance_telemetry(instance_id: str, timeframe: str = "24h") -> Option
 
         values = []
         for _, point in sorted(timeline.items(), key=lambda item: item[0]):
-            cpu = point.get("cpu", 0)
-            net_in = point.get("netIn", 0)
-            net_out = point.get("netOut", 0)
             values.append(
                 {
                     "time": point["time"],
-                    "cpu": cpu,
-                    "mem": 0,
-                    "netIn": net_in,
-                    "netOut": net_out,
-                    "read": round(net_in * 0.08, 2),
-                    "write": round(net_out * 0.06, 2),
+                    "cpu": point.get("cpu"),
+                    "mem": None,
+                    "netIn": point.get("netIn"),
+                    "netOut": point.get("netOut"),
+                    "read": None,
+                    "write": None,
                 }
             )
 
