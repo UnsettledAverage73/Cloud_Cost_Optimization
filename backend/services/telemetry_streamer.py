@@ -163,7 +163,11 @@ class TelemetryHub:
         self.buffers: Dict[str, deque] = defaultdict(lambda: deque(maxlen=120))
         self.sources: Dict[str, str] = {}
         self.instance_states: Dict[str, Optional[str]] = {}
+        self.last_refreshed: Dict[str, str] = {}
         self.listeners: Dict[str, Set[WebSocket]] = defaultdict(set)
+        self._listener_sessions: Dict[WebSocket, str] = {}
+        self._session_listeners: Dict[str, Dict[str, Set[WebSocket]]] = defaultdict(lambda: defaultdict(set))
+        self._session_aws_map: Dict[Tuple[str, str], Tuple[Any, str]] = {}
         self._active_sessions: Dict[str, Tuple[Any, str]] = {}
         self._ticker_task: Optional[asyncio.Task] = None
         self._lock = asyncio.Lock()
@@ -210,6 +214,9 @@ class TelemetryHub:
         if not existing_agent_pts:
             existing_agent_pts = _fetch_real_db_agent_datapoints(instance_id)
 
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self.last_refreshed[instance_id] = now_iso
+
         if existing_agent_pts:
             # Preserve real agent points
             buf = self.buffers[instance_id]
@@ -222,6 +229,7 @@ class TelemetryHub:
                 "source": "guest_agent",
                 "instance_state": resolved_state,
                 "has_guest_agent": True,
+                "last_synced": now_iso,
                 "datapoints": list(buf),
             }
 
@@ -233,6 +241,7 @@ class TelemetryHub:
                 "source": "stopped",
                 "instance_state": resolved_state,
                 "has_guest_agent": False,
+                "last_synced": now_iso,
                 "datapoints": [],
             }
 
@@ -251,6 +260,7 @@ class TelemetryHub:
                 "source": "cloudwatch",
                 "instance_state": resolved_state,
                 "has_guest_agent": False,
+                "last_synced": now_iso,
                 "datapoints": list(self.buffers[instance_id]),
             }
 
@@ -261,6 +271,7 @@ class TelemetryHub:
             "source": "no_data",
             "instance_state": resolved_state,
             "has_guest_agent": False,
+            "last_synced": now_iso,
             "datapoints": [],
         }
 
@@ -287,11 +298,16 @@ class TelemetryHub:
         session: Optional[Any] = None,
         region_name: str = "us-east-1",
         instance_state: Optional[str] = None,
+        session_id: Optional[str] = None,
     ):
-        """Registers a WebSocket listener and sends current real telemetry snapshot."""
+        """Registers a session-scoped WebSocket listener and sends current real telemetry snapshot."""
         await websocket.accept()
+        sid_key = session_id or "__default__"
         self.listeners[instance_id].add(websocket)
+        self._listener_sessions[websocket] = sid_key
+        self._session_listeners[sid_key][instance_id].add(websocket)
         if session is not None:
+            self._session_aws_map[(sid_key, instance_id)] = (session, region_name)
             self._active_sessions[instance_id] = (session, region_name)
 
         snapshot = await asyncio.to_thread(
@@ -306,22 +322,74 @@ class TelemetryHub:
             await websocket.send_json({
                 "type": "HISTORY",
                 "instance_id": instance_id,
+                "session_scoped": bool(session_id),
                 "source": snapshot["source"],
                 "instance_state": snapshot["instance_state"],
                 "has_guest_agent": snapshot["has_guest_agent"],
+                "last_synced": snapshot.get("last_synced"),
                 "datapoints": snapshot["datapoints"],
             })
         except Exception:
-            self.listeners[instance_id].discard(websocket)
+            self.unregister_listener(instance_id, websocket)
 
         self.ensure_ticker()
 
     def unregister_listener(self, instance_id: str, websocket: WebSocket):
-        """Unregisters an active WebSocket client."""
+        """Unregisters an active WebSocket client and cleans up empty session bindings."""
         self.listeners[instance_id].discard(websocket)
+        sid_key = self._listener_sessions.pop(websocket, None)
+        if sid_key is not None and sid_key in self._session_listeners:
+            inst_set = self._session_listeners[sid_key].get(instance_id)
+            if inst_set is not None:
+                inst_set.discard(websocket)
+                if not inst_set:
+                    self._session_listeners[sid_key].pop(instance_id, None)
+                    self._session_aws_map.pop((sid_key, instance_id), None)
+            if not self._session_listeners[sid_key]:
+                self._session_listeners.pop(sid_key, None)
+
         if not self.listeners[instance_id]:
             self.listeners.pop(instance_id, None)
             self._active_sessions.pop(instance_id, None)
+
+    def evict_session(self, session_id: str) -> int:
+        """Removes all telemetry listener & AWS session references owned by a browser session."""
+        removed = 0
+        inst_map = self._session_listeners.pop(session_id, {})
+        for inst_id, sockets in list(inst_map.items()):
+            for ws in list(sockets):
+                self._listener_sessions.pop(ws, None)
+                if inst_id in self.listeners:
+                    self.listeners[inst_id].discard(ws)
+                    if not self.listeners[inst_id]:
+                        self.listeners.pop(inst_id, None)
+                        self._active_sessions.pop(inst_id, None)
+                removed += 1
+            self._session_aws_map.pop((session_id, inst_id), None)
+        return removed
+
+    def get_session_diagnostics(self, session_id: Optional[str] = None) -> Dict[str, Any]:
+        """Returns session-scoped telemetry stream health & buffered metrics summary."""
+        sid_key = session_id or "__default__"
+        inst_map = self._session_listeners.get(sid_key, {})
+        active_streams = [
+            {
+                "instance_id": inst_id,
+                "subscribers": len(sockets),
+                "source": self.sources.get(inst_id, "no_data"),
+                "instance_state": self.instance_states.get(inst_id),
+                "buffered_points": len(self.buffers[inst_id]) if inst_id in self.buffers else 0,
+                "last_synced": self.last_refreshed.get(inst_id),
+            }
+            for inst_id, sockets in inst_map.items()
+            if sockets
+        ]
+        return {
+            "session_scoped": bool(session_id),
+            "active_stream_count": len(active_streams),
+            "total_subscribers": sum(s["subscribers"] for s in active_streams),
+            "streams": active_streams,
+        }
 
     async def broadcast_tick(self, instance_id: str, datapoint: Dict[str, Any]):
         """Appends a real ingested metric tick and pushes it to all connected clients."""
@@ -365,35 +433,39 @@ class TelemetryHub:
         while True:
             try:
                 await asyncio.sleep(60.0)
-                active_instances = [inst_id for inst_id, sockets in list(self.listeners.items()) if sockets]
-                for inst_id in active_instances:
-                    session_info = self._active_sessions.get(inst_id)
-                    if not session_info:
-                        continue
-                    session, region = session_info
-                    snapshot = await asyncio.to_thread(
-                        self.refresh_from_real_sources,
-                        inst_id,
-                        session,
-                        region,
-                        self.instance_states.get(inst_id),
-                    )
-                    listeners = list(self.listeners.get(inst_id, set()))
-                    dead = set()
-                    for ws in listeners:
-                        try:
-                            await ws.send_json({
-                                "type": "HISTORY",
-                                "instance_id": inst_id,
-                                "source": snapshot["source"],
-                                "instance_state": snapshot["instance_state"],
-                                "has_guest_agent": snapshot["has_guest_agent"],
-                                "datapoints": snapshot["datapoints"],
-                            })
-                        except Exception:
-                            dead.add(ws)
-                    for d in dead:
-                        self.listeners[inst_id].discard(d)
+                active_items = list(self._session_listeners.items())
+                for sid_key, inst_map in active_items:
+                    for inst_id, sockets in list(inst_map.items()):
+                        if not sockets:
+                            continue
+                        session_info = self._session_aws_map.get((sid_key, inst_id)) or self._active_sessions.get(inst_id)
+                        if not session_info:
+                            continue
+                        session, region = session_info
+                        snapshot = await asyncio.to_thread(
+                            self.refresh_from_real_sources,
+                            inst_id,
+                            session,
+                            region,
+                            self.instance_states.get(inst_id),
+                        )
+                        dead = []
+                        for ws in list(sockets):
+                            try:
+                                await ws.send_json({
+                                    "type": "HISTORY",
+                                    "instance_id": inst_id,
+                                    "session_scoped": sid_key != "__default__",
+                                    "source": snapshot["source"],
+                                    "instance_state": snapshot["instance_state"],
+                                    "has_guest_agent": snapshot["has_guest_agent"],
+                                    "last_synced": snapshot.get("last_synced"),
+                                    "datapoints": snapshot["datapoints"],
+                                })
+                            except Exception:
+                                dead.append(ws)
+                        for d in dead:
+                            self.unregister_listener(inst_id, d)
             except asyncio.CancelledError:
                 break
             except Exception:

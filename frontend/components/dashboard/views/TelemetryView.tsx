@@ -1,6 +1,6 @@
 'use client'
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Activity, Flame, Server } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
@@ -45,8 +45,33 @@ export function TelemetryView({
   apiUrl,
 }: TelemetryViewProps) {
   const nodeList = Array.isArray(nodes) ? nodes : []
-  const [selectedInstId, setSelectedInstId] = useState<string>(nodeList[0]?.instance_id || '')
+  const TELEMETRY_SESSION_KEY = 'cloudpulse_telemetry_instance'
+  const [selectedInstId, setSelectedInstId] = useState<string>(() => {
+    if (typeof window !== 'undefined') {
+      try {
+        const saved = window.sessionStorage.getItem(TELEMETRY_SESSION_KEY)
+        if (saved) return saved
+      } catch {}
+    }
+    return nodeList[0]?.instance_id || ''
+  })
   const [fleetMetric, setFleetMetric] = useState<HeatmapMetricKey>('cpu')
+
+  useEffect(() => {
+    if (!nodeList.length) return
+    const exists = nodeList.some((n: any) => n.instance_id === selectedInstId)
+    if (!exists) {
+      setSelectedInstId(nodeList[0].instance_id)
+    }
+  }, [nodeList, selectedInstId])
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !selectedInstId) return
+    try {
+      window.sessionStorage.setItem(TELEMETRY_SESSION_KEY, selectedInstId)
+    } catch {}
+  }, [selectedInstId])
+
   const activeNode = nodeList.find((n: any) => n.instance_id === selectedInstId) || nodeList[0]
 
   return (

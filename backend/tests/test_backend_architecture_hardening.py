@@ -240,3 +240,45 @@ def test_direct_and_ttl_instance_turn_on_endpoint():
     assert body_ttl["status"] == "accepted"
     assert body_ttl["ttl_minutes"] == 45
     assert "auto_shutdown_at" in body_ttl
+
+
+def test_telemetry_hub_session_isolation_diagnostics_and_eviction():
+    import asyncio
+    try:
+        from services.telemetry_streamer import TelemetryHub
+    except ImportError:
+        from backend.services.telemetry_streamer import TelemetryHub
+
+    class _DummyWS:
+        def __init__(self):
+            self.sent = []
+        async def accept(self):
+            return None
+        async def send_json(self, payload):
+            self.sent.append(payload)
+
+    hub = TelemetryHub()
+    ws_a = _DummyWS()
+    ws_b = _DummyWS()
+
+    asyncio.run(hub.register_listener("i-session-test-1", ws_a, session_id="sid-alpha", instance_state="stopped"))
+    asyncio.run(hub.register_listener("i-session-test-1", ws_b, session_id="sid-beta", instance_state="stopped"))
+
+    diag_a = hub.get_session_diagnostics("sid-alpha")
+    diag_b = hub.get_session_diagnostics("sid-beta")
+    assert diag_a["session_scoped"] is True
+    assert diag_a["active_stream_count"] == 1
+    assert diag_a["total_subscribers"] == 1
+    assert diag_b["active_stream_count"] == 1
+
+    # Evicting sid-alpha must NOT affect sid-beta
+    assert hub.evict_session("sid-alpha") == 1
+    assert hub.get_session_diagnostics("sid-alpha")["active_stream_count"] == 0
+    assert hub.get_session_diagnostics("sid-beta")["active_stream_count"] == 1
+
+    client = TestClient(app)
+    res = client.get("/api/v2/telemetry/sessions")
+    assert res.status_code == 200
+    body = res.json()
+    assert "active_stream_count" in body
+    assert "streams" in body

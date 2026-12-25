@@ -18,6 +18,47 @@ export interface TelemetryDatapoint {
 }
 
 export type TelemetrySource = 'cloudwatch' | 'guest_agent' | 'stopped' | 'no_data';
+export type TelemetryTimeframe = '1h' | '3h' | '12h' | '1d' | '3d' | '1w';
+
+interface CachedTelemetrySnapshot {
+  points: TelemetryDatapoint[];
+  source: TelemetrySource;
+  instanceState: string | null;
+  hasGuestAgent: boolean;
+  lastSyncedAt: string | null;
+  savedAtMs: number;
+}
+
+const SNAPSHOT_CACHE_MAX = 40;
+const SNAPSHOT_CACHE_TTL_MS = 5 * 60 * 1000;
+const telemetrySnapshotCache = new Map<string, CachedTelemetrySnapshot>();
+
+function cacheKey(instanceId: string, tf: TelemetryTimeframe): string {
+  const sid = typeof window !== 'undefined' ? getClientSessionId() : 'ssr';
+  return `${sid}::${instanceId}::${tf}`;
+}
+
+function readSnapshotCache(instanceId: string, tf: TelemetryTimeframe): CachedTelemetrySnapshot | null {
+  const entry = telemetrySnapshotCache.get(cacheKey(instanceId, tf));
+  if (!entry) return null;
+  if (Date.now() - entry.savedAtMs > SNAPSHOT_CACHE_TTL_MS) {
+    telemetrySnapshotCache.delete(cacheKey(instanceId, tf));
+    return null;
+  }
+  return entry;
+}
+
+function writeSnapshotCache(instanceId: string, tf: TelemetryTimeframe, snapshot: CachedTelemetrySnapshot) {
+  if (telemetrySnapshotCache.size >= SNAPSHOT_CACHE_MAX) {
+    const oldestKey = telemetrySnapshotCache.keys().next().value;
+    if (oldestKey) telemetrySnapshotCache.delete(oldestKey);
+  }
+  telemetrySnapshotCache.set(cacheKey(instanceId, tf), snapshot);
+}
+
+export function clearTelemetrySessionCache() {
+  telemetrySnapshotCache.clear();
+}
 
 export function useRealtimeTelemetry(
   instanceId: string | null | undefined,
@@ -31,15 +72,20 @@ export function useRealtimeTelemetry(
   const [dataSource, setDataSource] = useState<TelemetrySource>('no_data');
   const [instanceState, setInstanceState] = useState<string | null>(null);
   const [hasGuestAgent, setHasGuestAgent] = useState(false);
-  const [timeframe, setTimeframe] = useState<'1h' | '3h' | '12h' | '1d' | '3d' | '1w'>('1h');
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
+  const [timeframe, setTimeframe] = useState<TelemetryTimeframe>('1h');
 
   const wsRef = useRef<WebSocket | null>(null);
-  const reconnectTimeoutRef = useRef<NodeJS.Timeout | null>(null);
-  const pollingIntervalRef = useRef<NodeJS.Timeout | null>(null);
+  const restAbortRef = useRef<AbortController | null>(null);
+  const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pollingIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const heartbeatIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const reconnectAttemptRef = useRef(0);
   const onStateChangeRef = useRef(onStateChange);
   onStateChangeRef.current = onStateChange;
 
-  const hoursForTimeframe = (tf: string) => {
+  const hoursForTimeframe = (tf: TelemetryTimeframe) => {
     switch (tf) {
       case '3h': return 3;
       case '12h': return 12;
@@ -50,7 +96,7 @@ export function useRealtimeTelemetry(
     }
   };
 
-  const applySnapshot = useCallback((msg: any) => {
+  const applySnapshot = useCallback((msg: any, targetId?: string) => {
     const nextPts: TelemetryDatapoint[] = Array.isArray(msg?.datapoints)
       ? msg.datapoints.slice(-maxPoints)
       : [];
@@ -62,31 +108,58 @@ export function useRealtimeTelemetry(
           : nextPts.length > 0
             ? 'cloudwatch'
             : 'no_data';
+    const nextState = msg?.instance_state ? String(msg.instance_state).toLowerCase() : null;
+    const nextGuest = Boolean(msg?.has_guest_agent || nextPts.some((p) => p?.is_guest_agent));
+    const syncedAt = msg?.last_synced || new Date().toISOString();
 
     setPoints(nextPts);
     setDataSource(nextSource);
-    setHasGuestAgent(Boolean(msg?.has_guest_agent || nextPts.some((p) => p?.is_guest_agent)));
-    if (msg?.instance_state) {
-      setInstanceState(String(msg.instance_state).toLowerCase());
-      onStateChangeRef.current?.(String(msg.instance_state).toLowerCase());
+    setHasGuestAgent(nextGuest);
+    setLastSyncedAt(syncedAt);
+    if (nextState) {
+      setInstanceState(nextState);
+      onStateChangeRef.current?.(nextState);
     }
     setIsLive(nextPts.length > 0 && nextSource !== 'stopped');
-  }, [maxPoints]);
 
-  // Real REST fetcher if WebSocket is unavailable
+    const cacheTarget = targetId || instanceId;
+    if (cacheTarget) {
+      writeSnapshotCache(cacheTarget, timeframe, {
+        points: nextPts,
+        source: nextSource,
+        instanceState: nextState,
+        hasGuestAgent: nextGuest,
+        lastSyncedAt: syncedAt,
+        savedAtMs: Date.now(),
+      });
+    }
+  }, [maxPoints, instanceId, timeframe]);
+
+  // Abortable REST snapshot fetcher (prevents stale responses from overwriting newer selections)
   const fetchRestSnapshot = useCallback(async (id: string) => {
+    restAbortRef.current?.abort();
+    const controller = new AbortController();
+    restAbortRef.current = controller;
+
     try {
       const hrs = hoursForTimeframe(timeframe);
       const path = `/api/v2/telemetry/${encodeURIComponent(id)}/live?hours=${hrs}`;
       const endpoint = apiUrl ? apiUrl(path) : path;
-      const res = await fetch(endpoint);
+      const res = await fetch(endpoint, { signal: controller.signal });
+      if (controller.signal.aborted) return;
       if (res.ok) {
         const data = await res.json();
-        applySnapshot(data);
-        setConnectionMode('rest_polling');
+        if (controller.signal.aborted) return;
+        applySnapshot(data, id);
+        if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+          setConnectionMode('rest_polling');
+        }
       }
-    } catch {
-      setConnectionMode('disconnected');
+    } catch (err: any) {
+      if (err?.name === 'AbortError' || controller.signal.aborted) return;
+      if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) {
+        setConnectionMode('disconnected');
+      }
     }
   }, [apiUrl, applySnapshot, timeframe]);
 
@@ -97,15 +170,70 @@ export function useRealtimeTelemetry(
       setDataSource('no_data');
       setInstanceState(null);
       setHasGuestAgent(false);
+      setLastSyncedAt(null);
+      setReconnectAttempt(0);
       setConnectionMode('disconnected');
       return;
     }
 
     const currentId = instanceId;
     let isSubscribed = true;
+    reconnectAttemptRef.current = 0;
+    setReconnectAttempt(0);
+
+    // Hydrate instantly from session-scoped cache to avoid blank flashes on tab switch
+    const cached = readSnapshotCache(currentId, timeframe);
+    if (cached) {
+      setPoints(cached.points.slice(-maxPoints));
+      setDataSource(cached.source);
+      setInstanceState(cached.instanceState);
+      setHasGuestAgent(cached.hasGuestAgent);
+      setLastSyncedAt(cached.lastSyncedAt);
+      setIsLive(cached.points.length > 0 && cached.source !== 'stopped');
+    }
 
     // Fetch authoritative snapshot via REST first (carries X-CloudPulse-Session header)
-    fetchRestSnapshot(currentId);
+    void fetchRestSnapshot(currentId);
+
+    const stopPolling = () => {
+      if (pollingIntervalRef.current) {
+        clearInterval(pollingIntervalRef.current);
+        pollingIntervalRef.current = null;
+      }
+    };
+
+    const startPolling = () => {
+      if (pollingIntervalRef.current || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
+        return;
+      }
+      pollingIntervalRef.current = setInterval(() => {
+        if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+          void fetchRestSnapshot(currentId);
+        }
+      }, 15000);
+    };
+
+    const stopHeartbeat = () => {
+      if (heartbeatIntervalRef.current) {
+        clearInterval(heartbeatIntervalRef.current);
+        heartbeatIntervalRef.current = null;
+      }
+    };
+
+    const scheduleReconnect = () => {
+      if (!isSubscribed || reconnectTimeoutRef.current) return;
+      const attempt = reconnectAttemptRef.current + 1;
+      reconnectAttemptRef.current = attempt;
+      setReconnectAttempt(attempt);
+      const baseDelay = Math.min(30000, 2000 * Math.pow(2, Math.min(attempt - 1, 4)));
+      const jitter = Math.floor(Math.random() * 600);
+      reconnectTimeoutRef.current = setTimeout(() => {
+        reconnectTimeoutRef.current = null;
+        if (isSubscribed && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+          connectWs();
+        }
+      }, baseDelay + jitter);
+    };
 
     function connectWs() {
       if (!isSubscribed) return;
@@ -123,20 +251,32 @@ export function useRealtimeTelemetry(
             ws.close();
             return;
           }
+          reconnectAttemptRef.current = 0;
+          setReconnectAttempt(0);
           setConnectionMode('websocket');
-          if (pollingIntervalRef.current) {
-            clearInterval(pollingIntervalRef.current);
-            pollingIntervalRef.current = null;
-          }
+          stopPolling();
+          stopHeartbeat();
+          heartbeatIntervalRef.current = setInterval(() => {
+            if (ws.readyState === WebSocket.OPEN) {
+              try {
+                ws.send('PING');
+              } catch {}
+            }
+          }, 25000);
         };
 
         ws.onmessage = (event) => {
           if (!isSubscribed) return;
           try {
             const msg = JSON.parse(event.data);
+            if (msg.type === 'PONG') {
+              return;
+            }
             if (msg.type === 'HISTORY') {
-              applySnapshot(msg);
+              applySnapshot(msg, currentId);
             } else if (msg.type === 'TICK' && msg.datapoint) {
+              const nowIso = new Date().toISOString();
+              setLastSyncedAt(nowIso);
               setPoints((prev) => {
                 const updated = [...prev, msg.datapoint];
                 return updated.length > maxPoints ? updated.slice(updated.length - maxPoints) : updated;
@@ -146,8 +286,9 @@ export function useRealtimeTelemetry(
                 setDataSource('guest_agent');
               }
               if (msg.instance_state) {
-                setInstanceState(String(msg.instance_state).toLowerCase());
-                onStateChangeRef.current?.(String(msg.instance_state).toLowerCase());
+                const nextState = String(msg.instance_state).toLowerCase();
+                setInstanceState(nextState);
+                onStateChangeRef.current?.(nextState);
               }
               setIsLive(true);
             }
@@ -158,31 +299,56 @@ export function useRealtimeTelemetry(
 
         ws.onclose = () => {
           if (!isSubscribed) return;
+          stopHeartbeat();
           setIsLive(false);
           setConnectionMode('rest_polling');
-          if (!pollingIntervalRef.current) {
-            pollingIntervalRef.current = setInterval(() => fetchRestSnapshot(currentId), 15000);
-          }
-          reconnectTimeoutRef.current = setTimeout(() => {
-            if (isSubscribed) connectWs();
-          }, 15000);
+          startPolling();
+          scheduleReconnect();
         };
 
         ws.onerror = () => {
-          ws.close();
+          try {
+            ws.close();
+          } catch {}
         };
       } catch {
         setConnectionMode('rest_polling');
-        if (!pollingIntervalRef.current) {
-          pollingIntervalRef.current = setInterval(() => fetchRestSnapshot(currentId), 15000);
-        }
+        startPolling();
+        scheduleReconnect();
       }
+    }
+
+    const handleVisibilityChange = () => {
+      if (!isSubscribed) return;
+      if (document.visibilityState === 'hidden') {
+        stopPolling();
+        return;
+      }
+      // Tab became visible again — refresh immediately and ensure WS is alive
+      void fetchRestSnapshot(currentId);
+      if (!wsRef.current || wsRef.current.readyState === WebSocket.CLOSED) {
+        connectWs();
+      }
+    };
+
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange);
     }
 
     connectWs();
 
     return () => {
       isSubscribed = false;
+      restAbortRef.current?.abort();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityChange);
+      }
+      stopHeartbeat();
+      stopPolling();
+      if (reconnectTimeoutRef.current) {
+        clearTimeout(reconnectTimeoutRef.current);
+        reconnectTimeoutRef.current = null;
+      }
       if (wsRef.current) {
         const socket = wsRef.current;
         wsRef.current = null;
@@ -195,16 +361,8 @@ export function useRealtimeTelemetry(
           socket.onclose = null;
         }
       }
-      if (reconnectTimeoutRef.current) {
-        clearTimeout(reconnectTimeoutRef.current);
-        reconnectTimeoutRef.current = null;
-      }
-      if (pollingIntervalRef.current) {
-        clearInterval(pollingIntervalRef.current);
-        pollingIntervalRef.current = null;
-      }
     };
-  }, [instanceId, maxPoints, fetchRestSnapshot, applySnapshot]);
+  }, [instanceId, maxPoints, timeframe, fetchRestSnapshot, applySnapshot]);
 
   return {
     points,
@@ -213,11 +371,13 @@ export function useRealtimeTelemetry(
     dataSource,
     instanceState,
     hasGuestAgent,
+    lastSyncedAt,
+    reconnectAttempt,
     timeframe,
     setTimeframe,
     latestPoint: points.length > 0 ? points[points.length - 1] : null,
     refresh: () => {
-      if (instanceId) fetchRestSnapshot(instanceId);
+      if (instanceId) void fetchRestSnapshot(instanceId);
     },
   };
 }

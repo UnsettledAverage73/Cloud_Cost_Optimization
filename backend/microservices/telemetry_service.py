@@ -329,6 +329,7 @@ async def stream_instance_telemetry(websocket: WebSocket, instance_id: str, sess
             session=aws_session,
             region_name=aws_region,
             instance_state=inst_state,
+            session_id=session_id,
         )
         # Keep cached node state in sync if live EC2 lookup detected a state change
         live_state = telemetry_hub.instance_states.get(instance_id)
@@ -336,12 +337,29 @@ async def stream_instance_telemetry(websocket: WebSocket, instance_id: str, sess
             node["state"] = live_state
         try:
             while True:
-                _ = await websocket.receive_text()
+                raw_msg = await websocket.receive_text()
+                if raw_msg.strip().upper() == "PING":
+                    await websocket.send_json({
+                        "type": "PONG",
+                        "instance_id": instance_id,
+                        "timestamp": datetime.now(timezone.utc).isoformat(),
+                    })
         except (WebSocketDisconnect, Exception):
             telemetry_hub.unregister_listener(instance_id, websocket)
     finally:
         if token is not None:
             current_session_id.reset(token)
+
+
+@router.get("/api/v2/telemetry/sessions")
+async def get_telemetry_session_diagnostics():
+    """Returns session-scoped telemetry stream health and buffered metrics diagnostics."""
+    try:
+        from core.session_ctx import current_session_id
+    except ImportError:
+        from backend.core.session_ctx import current_session_id
+    sid = current_session_id.get()
+    return telemetry_hub.get_session_diagnostics(session_id=sid)
 
 
 @router.get("/api/v2/telemetry/{instance_id}/live")
