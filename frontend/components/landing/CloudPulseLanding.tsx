@@ -330,31 +330,33 @@ export function CloudPulseLanding() {
           isLoaded ? 'scale-100 opacity-100' : 'scale-[1.03] opacity-0'
         }`}
       >
-        {/* Subtle Architectural Grid Backdrop */}
+        {/* Full-bleed Parallax Hero Landscape */}
         <div
           aria-hidden="true"
-          className="absolute inset-0 pointer-events-none opacity-[0.16]"
+          className="absolute inset-0 pointer-events-none bg-cover bg-center"
           style={{
-            backgroundImage:
-              'linear-gradient(to right, rgba(255,255,255,0.08) 1px, transparent 1px), linear-gradient(to bottom, rgba(255,255,255,0.08) 1px, transparent 1px)',
-            backgroundSize: '64px 64px',
-            transform: `translateY(${scrollY * 0.18}px)`,
+            backgroundImage: "url('/hero-landscape.jpg')",
+            transform: `translateY(${scrollY * 0.28}px) scale(1.06)`,
           }}
         />
+        {/* Soft atmospheric gradient fading smoothly into #0B0C0F */}
         <div
           aria-hidden="true"
-          className="absolute inset-0 pointer-events-none bg-[radial-gradient(ellipse_at_top,rgba(255,255,255,0.12),transparent_60%)]"
+          className="absolute inset-0 pointer-events-none bg-gradient-to-b from-black/35 via-[#0B0C0F]/45 to-[#0B0C0F]"
         />
-        <div aria-hidden="true" className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-[#0B0C0F] to-transparent pointer-events-none" />
+        <div
+          aria-hidden="true"
+          className="absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-[#0B0C0F] via-[#0B0C0F]/85 to-transparent pointer-events-none"
+        />
 
-        <div className="max-w-[1120px] w-full mx-auto relative z-10">
+        <div className="max-w-[1120px] w-full mx-auto relative z-10" style={{ transform: `translateY(${scrollY * 0.12}px)` }}>
           <div className="text-center mb-12">
-            <div className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-4 py-1.5 text-[11px] uppercase tracking-[0.18em] text-zinc-300 mb-8 landing-stagger-reveal">
+            <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/30 backdrop-blur-md px-4 py-1.5 text-[11px] uppercase tracking-[0.18em] text-white/90 mb-8 landing-stagger-reveal">
               <span className="size-1.5 rounded-full bg-white animate-pulse" />
               Autonomous FinOps Control Plane
             </div>
 
-            <h1 className="font-serif text-5xl sm:text-7xl md:text-8xl leading-[1.03] font-light tracking-tight mb-6 text-balance">
+            <h1 className="font-serif text-5xl sm:text-7xl md:text-8xl leading-[1.03] font-light tracking-tight mb-6 text-balance text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.45)]">
               <span
                 className={`block transition-all duration-300 ${
                   wordVisible ? 'opacity-100 blur-0' : 'opacity-0 blur-md'
@@ -362,13 +364,13 @@ export function CloudPulseLanding() {
               >
                 Optimize <LandingAnimatedText key={wordIndex} text={DYNAMIC_WORDS[wordIndex]} />
               </span>
-              <span className="block landing-stagger-reveal text-zinc-300" style={{ animationDelay: '90ms' }}>
+              <span className="block landing-stagger-reveal text-white/95" style={{ animationDelay: '90ms' }}>
                 at scale
               </span>
             </h1>
 
             <p
-              className="text-[#A7ABB3] text-base md:text-lg max-w-[580px] mx-auto mb-9 leading-relaxed landing-stagger-reveal"
+              className="text-white/90 text-base md:text-lg max-w-[580px] mx-auto mb-9 leading-relaxed landing-stagger-reveal drop-shadow-[0_2px_12px_rgba(0,0,0,0.55)]"
               style={{ animationDelay: '180ms' }}
             >
               Real-time AWS telemetry, Auto Turn-On &amp; scheduled shutdowns, P95/P99 rightsizing, and an eval-verified
@@ -378,7 +380,7 @@ export function CloudPulseLanding() {
             <div className="flex flex-wrap items-center justify-center gap-3 landing-stagger-reveal" style={{ animationDelay: '260ms' }}>
               <Link
                 href="/"
-                className="inline-flex items-center gap-2 rounded-full bg-white text-black px-8 py-3.5 text-sm font-semibold hover:bg-zinc-200 transition-colors"
+                className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-black/30 backdrop-blur-md text-white px-8 py-3.5 text-sm font-semibold hover:bg-white hover:text-black transition-colors shadow-lg"
               >
                 Launch Live Console
                 <ArrowRight className="size-4" aria-hidden="true" />
@@ -386,7 +388,7 @@ export function CloudPulseLanding() {
               <button
                 type="button"
                 onClick={() => scrollTo('platform')}
-                className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-white/5 px-7 py-3.5 text-sm font-medium text-white hover:bg-white/10 transition-colors"
+                className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/25 backdrop-blur-md px-7 py-3.5 text-sm font-medium text-white hover:bg-white/15 transition-colors"
               >
                 Explore Platform
               </button>
