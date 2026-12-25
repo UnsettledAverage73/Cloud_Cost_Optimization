@@ -24,8 +24,9 @@ for p in [str(_backend_dir), str(_repo_dir)]:
 
 try:
     from microservices.shared_state import (
-        _db, _build_aws_session, active_credentials, is_demo_mode
+        _db, _build_aws_session, active_credentials, is_demo_mode, update_instance_state_everywhere
     )
+    from remediation.actions import SafeRemediationExecutor
     from services.scheduler_engine import scheduler_engine
     from services.predictive_prewarm import PredictivePrewarmEngine
     from services.environment_scheduler import (
@@ -41,8 +42,9 @@ try:
     from core.config import settings
 except ImportError:
     from backend.microservices.shared_state import (
-        _db, _build_aws_session, active_credentials, is_demo_mode
+        _db, _build_aws_session, active_credentials, is_demo_mode, update_instance_state_everywhere
     )
+    from backend.remediation.actions import SafeRemediationExecutor
     from backend.services.scheduler_engine import scheduler_engine
     from backend.services.predictive_prewarm import PredictivePrewarmEngine
     from backend.services.environment_scheduler import (
@@ -260,7 +262,7 @@ async def manual_trigger_job(payload: Request):
         "executed_at": None,
     }
 
-    session = active_credentials.get("default", {}).get("session") if not is_demo_mode else None
+    session = _build_aws_session() if not is_demo_mode else None
     processed = await scheduler_engine.process_job(job_dict, session=session, tags=tags, dry_run=dry_run)
     return {"status": "success", "job": processed}
 
@@ -699,6 +701,92 @@ async def wake_instance_on_demand(
             f"Automatic shutdown armed for {ttl_minutes} minute(s) (~{auto_stop_eta})."
         ),
         "status_url": "/api/v2/schedules/turn-on/wakeups",
+    }
+
+
+@router.post("/api/v1/instances/{instance_id}/start")
+async def start_instance_direct(
+    instance_id: str,
+    background_tasks: BackgroundTasks,
+    payload: Optional[dict] = None,
+    identity: Dict[str, Any] = Depends(require_permission(FinOpsPermission.MANAGE_SCHEDULES)),
+):
+    """
+    Turns on (starts) a stopped EC2 instance immediately, with optional auto-shutdown TTL.
+    When ttl_minutes > 0, arms an automatic stop timer; otherwise keeps the instance running.
+    """
+    body = payload or {}
+    requested_dry_run = body.get("dry_run")
+    effective_dry_run = (not settings.enable_live_scheduling) if requested_dry_run is None else bool(requested_dry_run)
+    raw_ttl = body.get("ttl_minutes")
+    ttl_minutes = int(raw_ttl) if raw_ttl is not None and int(raw_ttl) > 0 else 0
+    region = body.get("region")
+    reason = body.get("reason") or "Operator turn-on from CloudPulse console"
+
+    session = _build_aws_session() if not is_demo_mode else None
+
+    if ttl_minutes > 0:
+        ttl_clamped = max(1, min(ttl_minutes, 1440))
+        inv_snapshot = dict(_db())
+        holder: Dict[str, str] = {}
+        background_tasks.add_task(
+            _execute_async_instance_wake_and_arm_ttl,
+            instance_id=instance_id,
+            ttl_minutes=ttl_clamped,
+            requested_by=identity.get("user", "operator"),
+            reason=reason,
+            dry_run=effective_dry_run,
+            session=session,
+            inventory_snapshot=inv_snapshot,
+            lease_id_holder=holder,
+        )
+        from datetime import timedelta as _td
+        auto_stop_eta = (datetime.now(timezone.utc) + _td(minutes=ttl_clamped)).isoformat()
+        if not effective_dry_run:
+            update_instance_state_everywhere(instance_id, "pending")
+        return {
+            "status": "accepted",
+            "instance_id": instance_id,
+            "state": "pending" if not effective_dry_run else "stopped",
+            "ttl_minutes": ttl_clamped,
+            "dry_run": effective_dry_run,
+            "auto_shutdown_at": auto_stop_eta,
+            "message": (
+                f"Turn-on accepted for {instance_id} (dry_run={effective_dry_run}). "
+                f"Auto-shutdown armed for {ttl_clamped} minute(s)."
+            ),
+        }
+
+    # Direct permanent start (no TTL auto-shutdown)
+    if not region:
+        nodes = (_db() or {}).get("nodes", [])
+        matched = next((n for n in nodes if n.get("instance_id") == instance_id), None)
+        if matched:
+            region = matched.get("region")
+
+    executor = SafeRemediationExecutor(session=session, region=region or "us-east-1")
+    result = executor.execute(
+        action="start_instance",
+        resource_id=instance_id,
+        dry_run=effective_dry_run,
+        extra_params={"force": True},
+    )
+    if result.get("status") in ("error", "failed", "blocked"):
+        raise HTTPException(
+            status_code=400,
+            detail=result.get("message") or f"Failed to start instance {instance_id}",
+        )
+
+    if not effective_dry_run:
+        update_instance_state_everywhere(instance_id, "running")
+
+    return {
+        "status": result.get("status", "success"),
+        "instance_id": instance_id,
+        "state": "running" if not effective_dry_run else "stopped",
+        "dry_run": effective_dry_run,
+        "message": result.get("message") or f"Instance {instance_id} started successfully.",
+        "executor_result": result,
     }
 
 

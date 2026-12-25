@@ -13,6 +13,7 @@ import {
   Layers,
   Monitor,
   MoreHorizontal,
+  Power,
   Search,
   Server,
   SlidersHorizontal,
@@ -160,6 +161,31 @@ export function InventoryView({
   const [regionFilter, setRegionFilter] = useState<string>('all')
   const [departmentFilter, setDepartmentFilter] = useState<string>('all')
   const [osFilter, setOsFilter] = useState<string>('all')
+  const applyInstanceStateUpdate = useDashboardStore((s) => s.applyInstanceStateUpdate)
+  const [turningOnId, setTurningOnId] = useState<string | null>(null)
+
+  const handleTurnOnInstance = async (e: React.MouseEvent, node: ComputeNode) => {
+    e.stopPropagation()
+    setTurningOnId(node.instance_id)
+    try {
+      const res = await fetch(apiUrl(`/api/v1/instances/${encodeURIComponent(node.instance_id)}/start`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: false, region: node.region }),
+      })
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) {
+        throw new Error(data?.detail || data?.message || 'Failed to turn on instance')
+      }
+      const nextState = data?.state || 'running'
+      applyInstanceStateUpdate(node.instance_id, nextState, { region: node.region })
+    } catch {
+      // Errors surface via live telemetry/drawer feedback if needed
+    } finally {
+      setTurningOnId(null)
+    }
+  }
+
   const [computePage, setComputePage] = useState<number>(1)
   const [computePageSize, setComputePageSize] = useState<number>(25)
   const [heatmapMetric, setHeatmapMetric] = useState<HeatmapMetricKey>('cpu')
@@ -588,9 +614,24 @@ export function InventoryView({
                     {formatCurrency(Number(n.cost), currency)}
                   </TableCell>
                   <TableCell>
-                    <Button variant="ghost" size="icon" aria-label="More actions" onClick={(e) => e.stopPropagation()}>
-                      <MoreHorizontal className="size-4 text-muted-foreground" />
-                    </Button>
+                    <div className="flex items-center justify-end gap-1">
+                      {n.state === 'stopped' && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={turningOnId === n.instance_id}
+                          onClick={(e) => handleTurnOnInstance(e, n)}
+                          className="h-7 px-2 text-[11px] font-semibold border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                          title="Turn on stopped instance"
+                        >
+                          <Power className="size-3 mr-1" />
+                          {turningOnId === n.instance_id ? 'Starting...' : 'Turn On'}
+                        </Button>
+                      )}
+                      <Button variant="ghost" size="icon" aria-label="More actions" onClick={(e) => e.stopPropagation()}>
+                        <MoreHorizontal className="size-4 text-muted-foreground" />
+                      </Button>
+                    </div>
                   </TableCell>
                 </TableRow>
                 )

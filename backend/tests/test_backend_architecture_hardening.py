@@ -216,3 +216,27 @@ def test_browser_session_bucket_persists_across_memory_eviction_and_stays_isolat
         assert shared_state._connection_state()["connected"] is False
     finally:
         current_session_id.reset(tok_a2)
+
+
+def test_direct_and_ttl_instance_turn_on_endpoint():
+    client = TestClient(app)
+
+    res_direct = client.post(
+        "/api/v1/instances/i-0abc123456789def0/start",
+        json={"dry_run": True, "region": "us-east-1"},
+    )
+    assert res_direct.status_code == 200
+    body_direct = res_direct.json()
+    assert body_direct["instance_id"] == "i-0abc123456789def0"
+    assert body_direct["dry_run"] is True
+    assert "auto_shutdown_at" not in body_direct
+
+    res_ttl = client.post(
+        "/api/v1/instances/i-0abc123456789def0/start",
+        json={"dry_run": True, "ttl_minutes": 45, "region": "us-east-1"},
+    )
+    assert res_ttl.status_code == 200
+    body_ttl = res_ttl.json()
+    assert body_ttl["status"] == "accepted"
+    assert body_ttl["ttl_minutes"] == 45
+    assert "auto_shutdown_at" in body_ttl

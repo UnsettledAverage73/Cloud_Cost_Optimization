@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createApiClient, isAbortError } from '@/lib/api-client'
 import { useOptimisticToast } from '@/components/ui/optimistic-toast'
+import { useDashboardStore } from '@/stores/useDashboardStore'
 import type {
   CreateSchedulePayload,
   EnvironmentPolicy,
@@ -396,6 +397,45 @@ export function useSchedulerData(apiUrl: (path: string) => string) {
     [client, fetchSchedulerData, toast]
   )
 
+  const startInstance = useCallback(
+    async (instanceId: string, ttlMinutes = 0, region?: string) => {
+      if (!instanceId) return
+      setWaking(true)
+      try {
+        const res = await client.post<{ state?: string; message?: string }>(
+          `/api/v1/instances/${encodeURIComponent(instanceId)}/start`,
+          {
+            dry_run: false,
+            region,
+            ...(ttlMinutes > 0 ? { ttl_minutes: ttlMinutes } : {}),
+          }
+        )
+        const nextState = res?.state || (ttlMinutes > 0 ? 'pending' : 'running')
+        useDashboardStore.getState().applyInstanceStateUpdate(instanceId, nextState, { region })
+        setFeedback({
+          type: 'success',
+          message:
+            res?.message ||
+            (ttlMinutes > 0
+              ? `Instance ${instanceId} waking up with ${ttlMinutes}m auto-shutdown.`
+              : `Instance ${instanceId} turned on.`),
+        })
+        toast({
+          title: ttlMinutes > 0 ? 'Instance Waking (+TTL)' : 'Instance Turned On',
+          description: res?.message || `${instanceId} is now ${nextState}.`,
+          type: 'success',
+        })
+        await fetchSchedulerData()
+      } catch (err) {
+        const message = err instanceof Error ? err.message : 'Failed to turn on instance'
+        setFeedback({ type: 'error', message })
+      } finally {
+        setWaking(false)
+      }
+    },
+    [client, fetchSchedulerData, toast]
+  )
+
   return {
     schedules,
     jobs,
@@ -427,5 +467,6 @@ export function useSchedulerData(apiUrl: (path: string) => string) {
     sleepWakeup,
     createNonProdPolicy,
     executePolicyWave,
+    startInstance,
   }
 }

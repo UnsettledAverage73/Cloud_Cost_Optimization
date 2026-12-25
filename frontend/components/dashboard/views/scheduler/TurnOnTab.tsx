@@ -1,20 +1,24 @@
 'use client'
 
-import React from 'react'
-import { Zap } from 'lucide-react'
+import React, { useState } from 'react'
+import { CalendarClock, Power, Zap } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import type { ComputeNode } from '@/types/dashboard'
 import type { StrategyArtifact, TurnOnStrategy, WakeupLease } from './types'
 
 interface TurnOnTabProps {
+  nodes?: ComputeNode[]
   wakeEnv: string
   onWakeEnvChange: (value: string) => void
   wakeTtlMinutes: number
   onWakeTtlChange: (value: number) => void
   waking: boolean
   onWakeOnDemand: () => void
+  onStartInstance?: (instanceId: string, ttlMinutes?: number, region?: string) => void
+  onEnableAutoTurnOn?: (instanceId: string) => void
   turnOnStrategies: TurnOnStrategy[]
   onGenerateTemplate: (strategyId: string) => void
   selectedStrategyArtifact: StrategyArtifact | null
@@ -24,12 +28,15 @@ interface TurnOnTabProps {
 }
 
 export function TurnOnTab({
+  nodes = [],
   wakeEnv,
   onWakeEnvChange,
   wakeTtlMinutes,
   onWakeTtlChange,
   waking,
   onWakeOnDemand,
+  onStartInstance,
+  onEnableAutoTurnOn,
   turnOnStrategies,
   onGenerateTemplate,
   selectedStrategyArtifact,
@@ -37,8 +44,76 @@ export function TurnOnTab({
   wakeups,
   onSleepWakeup,
 }: TurnOnTabProps) {
+  const defaultTarget = nodes.find((n) => n.state === 'stopped')?.instance_id || nodes[0]?.instance_id || ''
+  const [selectedInstanceId, setSelectedInstanceId] = useState(defaultTarget)
+  const effectiveId = selectedInstanceId || defaultTarget
+  const matchedNode = nodes.find((n) => n.instance_id === effectiveId)
+
   return (
     <div className="space-y-4">
+      <Card className="border-border bg-card">
+        <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <CardTitle className="text-base font-semibold">Instance Turn-On & Auto Turn-On Controls</CardTitle>
+            <p className="text-xs text-muted-foreground mt-0.5">
+              Start any stopped EC2 instance immediately, wake with an auto-shutdown TTL, or enable weekday morning auto turn-on.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Target EC2 instance"
+              value={effectiveId}
+              onChange={(e) => setSelectedInstanceId(e.target.value)}
+              className="h-8 rounded-md border border-border bg-background px-2.5 text-xs font-mono text-foreground"
+            >
+              {nodes.length === 0 ? (
+                <option value="">No EC2 instances loaded</option>
+              ) : (
+                nodes.map((n) => (
+                  <option key={n.instance_id} value={n.instance_id}>
+                    {n.name ? `${n.name} (${n.instance_id})` : n.instance_id} [{n.state}]
+                  </option>
+                ))
+              )}
+            </select>
+            {onStartInstance && (
+              <>
+                <Button
+                  size="sm"
+                  disabled={waking || !effectiveId}
+                  onClick={() => onStartInstance(effectiveId, 0, matchedNode?.region)}
+                  className="bg-emerald-600 text-white hover:bg-emerald-700"
+                >
+                  <Power className="size-3.5 mr-1.5" />
+                  {waking ? 'Starting...' : 'Turn On Now'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={waking || !effectiveId}
+                  onClick={() => onStartInstance(effectiveId, wakeTtlMinutes, matchedNode?.region)}
+                >
+                  <Zap className="size-3.5 mr-1.5" />
+                  Wake ({wakeTtlMinutes}m TTL)
+                </Button>
+              </>
+            )}
+            {onEnableAutoTurnOn && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!effectiveId}
+                onClick={() => onEnableAutoTurnOn(effectiveId)}
+                title="Create automated weekday 08:00 turn-on / 20:00 shutdown schedule with 15m pre-warm"
+              >
+                <CalendarClock className="size-3.5 mr-1.5" />
+                Auto Turn-On (08:00)
+              </Button>
+            )}
+          </div>
+        </CardHeader>
+      </Card>
+
       <Card className="border-border bg-card">
         <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>

@@ -5,7 +5,7 @@ import {
   Server, Copy, Check, ExternalLink, Cpu, Layers, HardDrive,
   Network, ShieldAlert, ShieldCheck, Clock, Lock, Sparkles,
   Zap, AlertTriangle, ArrowUpRight, Terminal, RefreshCw, Loader2,
-  CheckCircle2, X, Globe, FileCode2, Maximize2, Minimize2, PowerOff
+  CheckCircle2, X, Globe, FileCode2, Maximize2, Minimize2, PowerOff, Power
 } from 'lucide-react';
 import {
   Sheet, SheetContent, SheetHeader, SheetTitle, SheetDescription
@@ -17,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { Ec2MonitoringGrid } from './Ec2MonitoringGrid';
 import { InstanceHeatmapPanel } from './InstanceHeatmapPanel';
 import { SandboxSimulateModal } from './modals/SandboxSimulateModal';
+import { useDashboardStore } from '@/stores/useDashboardStore';
 
 interface InstanceDetailDrawerProps {
   open: boolean;
@@ -73,6 +74,8 @@ export function InstanceDetailDrawer({
   const [isExpanded, setIsExpanded] = useState(false);
   const [stopModalOpen, setStopModalOpen] = useState(false);
   const [liveState, setLiveState] = useState<string | null>(null);
+  const [startingInstance, setStartingInstance] = useState(false);
+  const applyInstanceStateUpdate = useDashboardStore((s) => s.applyInstanceStateUpdate);
 
   const instance = nodeDetail || node;
   React.useEffect(() => {
@@ -86,6 +89,39 @@ export function InstanceDetailDrawer({
   const instanceType = instance.instance_type || instance.type || 'unknown';
   const cost = Number(instance.cost || 0.0);
   const specs = EC2_SPECS[instanceType] || { vcpu: instance.vcpu || 0, ram: instance.ram || 'N/A', arch: instance.architecture || 'unknown', baseline: 'Standard', desc: 'EC2 Compute' };
+
+  const handleTurnOn = async (ttlMinutes = 0) => {
+    setStartingInstance(true);
+    setFeedback(null);
+    try {
+      const res = await fetch(apiUrl(`/api/v1/instances/${encodeURIComponent(instanceId)}/start`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          dry_run: false,
+          region: instance.region,
+          ...(ttlMinutes > 0 ? { ttl_minutes: ttlMinutes } : {}),
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data?.detail || data?.message || 'Failed to turn on instance');
+      }
+      const nextState = data?.state || (ttlMinutes > 0 ? 'pending' : 'running');
+      setLiveState(nextState);
+      applyInstanceStateUpdate(instanceId, nextState, { region: instance.region });
+      setFeedback(
+        data?.message ||
+          (ttlMinutes > 0
+            ? `Instance ${instanceId} waking up with ${ttlMinutes}m auto-shutdown.`
+            : `Instance ${instanceId} started successfully.`)
+      );
+    } catch (err: any) {
+      setFeedback(err?.message || 'Failed to turn on instance.');
+    } finally {
+      setStartingInstance(false);
+    }
+  };
 
   // Dual currency helpers
   const formatCost = (val: number) => {
@@ -291,6 +327,33 @@ export function InstanceDetailDrawer({
                   <PowerOff className="size-3 mr-1.5 text-rose-600 dark:text-rose-400" />
                   Sandbox Stop
                 </Button>
+              )}
+
+              {state === 'stopped' && (
+                <>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={startingInstance}
+                    onClick={() => handleTurnOn(0)}
+                    className="h-7 text-xs border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20 font-semibold"
+                    title="Turn on stopped instance immediately"
+                  >
+                    {startingInstance ? <Loader2 className="size-3 mr-1.5 animate-spin" /> : <Power className="size-3 mr-1.5 text-emerald-600 dark:text-emerald-400" />}
+                    {startingInstance ? 'Starting...' : 'Turn On'}
+                  </Button>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={startingInstance}
+                    onClick={() => handleTurnOn(60)}
+                    className="h-7 text-xs border-border bg-muted/40 text-foreground hover:bg-muted font-medium"
+                    title="Wake instance on-demand with automatic 60-minute shutdown TTL"
+                  >
+                    <Zap className="size-3 mr-1.5 text-amber-600 dark:text-amber-400" />
+                    Wake (60m TTL)
+                  </Button>
+                </>
               )}
 
               <Button

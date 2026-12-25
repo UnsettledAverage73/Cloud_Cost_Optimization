@@ -99,6 +99,7 @@ export function SchedulerPrewarmView({ apiUrl, nodes = [] }: SchedulerPrewarmVie
     sleepWakeup,
     createNonProdPolicy,
     executePolicyWave,
+    startInstance,
   } = useSchedulerData(apiUrl)
 
   const notifyingJobs = useMemo(() => {
@@ -486,12 +487,26 @@ export function SchedulerPrewarmView({ apiUrl, nodes = [] }: SchedulerPrewarmVie
 
       {activeTab === 'turnon' && (
         <TurnOnTab
+          nodes={nodes}
           wakeEnv={wakeEnv}
           onWakeEnvChange={setWakeEnv}
           wakeTtlMinutes={wakeTtlMinutes}
           onWakeTtlChange={setWakeTtlMinutes}
           waking={waking}
           onWakeOnDemand={() => void wakeEnvironment(wakeEnv, wakeTtlMinutes)}
+          onStartInstance={(instanceId, ttl, region) => void startInstance(instanceId, ttl, region)}
+          onEnableAutoTurnOn={(instanceId) =>
+            void saveSchedule({
+              instance_id: instanceId,
+              timezone: formTimezone,
+              start_time: '08:00',
+              stop_time: '20:00',
+              ...formDays,
+              prewarm_minutes: formPrewarmMins,
+              grace_period_minutes: formGraceMins,
+              enabled: true,
+            })
+          }
           turnOnStrategies={turnOnStrategies}
           onGenerateTemplate={(id) =>
             void generateTurnOnTemplate(id, {
