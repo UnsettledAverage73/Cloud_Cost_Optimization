@@ -222,7 +222,7 @@ export function InstanceDetailDrawer({
 
         <div className="p-5 sm:p-6 space-y-6">
           {/* HEADER SECTION */}
-          <SheetHeader className="pb-4 border-b border-border space-y-3">
+          <SheetHeader className="pb-4 pr-16 border-b border-border space-y-3">
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
               <div>
                 <div className="flex items-center gap-2">

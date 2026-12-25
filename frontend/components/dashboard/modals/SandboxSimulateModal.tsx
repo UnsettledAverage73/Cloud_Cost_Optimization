@@ -193,7 +193,7 @@ export function SandboxSimulateModal({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="sm:max-w-3xl lg:max-w-4xl w-[95vw] max-h-[88vh] flex flex-col p-0 gap-0 border border-border bg-card text-foreground shadow-2xl overflow-hidden">
         {/* HEADER */}
-        <DialogHeader className="p-6 pb-4 border-b border-border shrink-0 bg-muted/20">
+        <DialogHeader className="p-6 pr-12 pb-4 border-b border-border shrink-0 bg-muted/20">
           <div className="flex items-center justify-between gap-4">
             <div className="flex items-center gap-3">
               <div className="flex size-10 items-center justify-center rounded-xl bg-rose-500/10 text-rose-600 dark:text-rose-400 ring-1 ring-rose-500/20">

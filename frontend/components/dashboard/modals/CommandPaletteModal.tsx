@@ -294,20 +294,20 @@ export function CommandPaletteModal({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="p-0 border-border bg-card backdrop-blur-xl sm:max-w-xl w-[95vw] overflow-hidden shadow-2xl">
-        <div className="flex items-center gap-3 border-b border-border px-4 py-3">
-          <Search className="size-4 text-sky-600 dark:text-sky-400 shrink-0" />
+        <div className="flex items-center gap-3 border-b border-border pl-4 pr-12 py-3">
+          <Search className="size-4 text-muted-foreground shrink-0" />
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Type a view name, instance ID, or quick action..."
-            className="w-full bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+            className="w-full min-w-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
             autoFocus
           />
-          <Badge variant="outline" className="border-border text-[10px] font-mono text-muted-foreground">
+          <kbd className="shrink-0 rounded-md border border-border bg-muted/50 px-2 py-0.5 text-[10px] font-mono text-muted-foreground">
             ESC
-          </Badge>
+          </kbd>
         </div>
 
         <div className="max-h-80 overflow-y-auto p-2 space-y-1">
