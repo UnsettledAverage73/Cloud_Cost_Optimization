@@ -20,6 +20,7 @@ import {
 } from 'lucide-react'
 import { LandingAnimatedText } from './LandingAnimatedText'
 import { CLOUD_REGION_NODES, CloudRegionMap } from './CloudRegionMap'
+import { ProductGuideSections } from './ProductGuideSections'
 
 function AnimatedMetric({ value }: { value: string }) {
   const [display, setDisplay] = useState(value)
@@ -262,14 +263,17 @@ export function CloudPulseLanding() {
           </button>
 
           <nav className="hidden md:flex items-center gap-7" aria-label="Primary">
+            <button type="button" onClick={() => scrollTo('how-it-works')} className="text-sm text-[#A7ABB3] hover:text-white transition-colors">
+              How it works
+            </button>
+            <button type="button" onClick={() => scrollTo('capabilities')} className="text-sm text-[#A7ABB3] hover:text-white transition-colors">
+              Features
+            </button>
             <button type="button" onClick={() => scrollTo('metrics')} className="text-sm text-[#A7ABB3] hover:text-white transition-colors">
               Impact
             </button>
             <button type="button" onClick={() => scrollTo('regions')} className="text-sm text-[#A7ABB3] hover:text-white transition-colors">
               Regions
-            </button>
-            <button type="button" onClick={() => scrollTo('platform')} className="text-sm text-[#A7ABB3] hover:text-white transition-colors">
-              Platform
             </button>
             <button type="button" onClick={() => scrollTo('faq')} className="text-sm text-[#A7ABB3] hover:text-white transition-colors">
               FAQ
@@ -504,6 +508,9 @@ export function CloudPulseLanding() {
           </div>
         </div>
       </section>
+
+      {/* How It Works, Full Capability Catalog & Privacy/Isolation Guarantee */}
+      <ProductGuideSections />
 
       {/* Impact Metrics */}
       <section id="metrics" className="relative py-24 md:py-32 px-4 landing-animate-on-scroll">
