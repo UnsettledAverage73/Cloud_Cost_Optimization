@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import { apiUrl } from '@/lib/formatters'
+import { connectionKey } from '@/lib/constants'
 import { getClientSessionId, SESSION_HEADER_NAME } from '@/lib/session'
 import type {
   SyncState,
@@ -150,6 +151,12 @@ export interface DashboardStoreState {
   setSelectedAccountKey: (key: string) => void
   connectionReady: boolean
   setConnectionReady: (ready: boolean) => void
+  completeConnection: (payload: {
+    connectionState: ConnectionState
+    connectedAccounts?: ConnectedAccount[]
+    rememberedProfile?: CloudProfile | null
+  }) => void
+  initCrossTabSync: () => () => void
   disconnectAccount: () => void
 
   // Cloud Data & Metrics
@@ -219,6 +226,29 @@ const DATA_SOURCE_KEYS = [
 ]
 
 let activeFetchGeneration = 0
+let inFlightFetchPromise: Promise<void> | null = null
+let inFlightFetchGeneration = 0
+let silentRestoreAttempted = false
+const CROSS_TAB_CHANNEL = 'cloudpulse_state_sync'
+
+type CrossTabMessage =
+  | {
+      type: 'SESSION_CONNECTED'
+      connectionState: ConnectionState
+      connectedAccounts: ConnectedAccount[]
+      rememberedProfile?: CloudProfile | null
+      selectedAccountKey: string
+    }
+  | { type: 'SESSION_DISCONNECTED' }
+
+function broadcastCrossTab(message: CrossTabMessage) {
+  if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') return
+  try {
+    const channel = new BroadcastChannel(CROSS_TAB_CHANNEL)
+    channel.postMessage(message)
+    channel.close()
+  } catch {}
+}
 
 export const useDashboardStore = create<DashboardStoreState>((set, get) => {
   const initialConnection = getStoredConnection()
@@ -343,9 +373,142 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
     setSelectedAccountKey: (selectedAccountKey) => set({ selectedAccountKey }),
     connectionReady: Boolean(initialConnection?.connected),
     setConnectionReady: (connectionReady) => set({ connectionReady }),
+    completeConnection: ({ connectionState, connectedAccounts, rememberedProfile }) => {
+      silentRestoreAttempted = false
+      const accounts = connectedAccounts || get().connectedAccounts || []
+      const matched = accounts.find((a) => a.active) || accounts[0]
+      const nextKey = matched ? connectionKey(matched) : connectionKey(connectionState)
+      const nextProfile = rememberedProfile !== undefined ? rememberedProfile : get().rememberedProfile
+
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(
+            CONNECTION_STORAGE_KEY,
+            JSON.stringify({
+              ...connectionState,
+              connected: true,
+              connected_accounts: accounts,
+            })
+          )
+        } catch {}
+        if (nextProfile) {
+          try {
+            window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(nextProfile))
+          } catch {}
+        }
+      }
+
+      set({
+        connectionState: { ...connectionState, connected: true },
+        connectedAccounts: accounts,
+        rememberedProfile: nextProfile,
+        selectedAccountKey: nextKey,
+        connectionReady: true,
+        lastFetchedAt: null,
+        dataError: '',
+      })
+
+      broadcastCrossTab({
+        type: 'SESSION_CONNECTED',
+        connectionState: { ...connectionState, connected: true },
+        connectedAccounts: accounts,
+        rememberedProfile: nextProfile,
+        selectedAccountKey: nextKey,
+      })
+    },
+    initCrossTabSync: () => {
+      if (typeof window === 'undefined') return () => {}
+
+      const applyDisconnected = (message: string) => {
+        activeFetchGeneration += 1
+        inFlightFetchPromise = null
+        set({
+          connectionState: { connected: false, status: 'disconnected', message, access_mode: null, warning: null },
+          connectedAccounts: [],
+          selectedAccountKey: '',
+          connectionReady: false,
+          realtimeConnected: false,
+          lastFetchedAt: null,
+          loading: false,
+          syncing: false,
+          summary: null,
+          nodes: [],
+          telemetry: [],
+          spend: [],
+          alerts: [],
+          optimizations: [],
+          securityAudit: null,
+          applied: [],
+          freeTierData: null,
+          completeInventory: null,
+          dataSources: {},
+          dataError: message,
+        })
+      }
+
+      let channel: BroadcastChannel | null = null
+      if (typeof BroadcastChannel !== 'undefined') {
+        try {
+          channel = new BroadcastChannel(CROSS_TAB_CHANNEL)
+          channel.onmessage = (event: MessageEvent<CrossTabMessage>) => {
+            const msg = event?.data
+            if (!msg || typeof msg !== 'object') return
+            if (msg.type === 'SESSION_CONNECTED') {
+              silentRestoreAttempted = false
+              set({
+                connectionState: msg.connectionState,
+                connectedAccounts: msg.connectedAccounts || [],
+                rememberedProfile: msg.rememberedProfile ?? get().rememberedProfile,
+                selectedAccountKey: msg.selectedAccountKey || '',
+                connectionReady: true,
+                lastFetchedAt: null,
+                dataError: '',
+              })
+            } else if (msg.type === 'SESSION_DISCONNECTED') {
+              applyDisconnected('Account disconnected in another tab.')
+            }
+          }
+        } catch {}
+      }
+
+      const onStorage = (event: StorageEvent) => {
+        if (event.key !== CONNECTION_STORAGE_KEY) return
+        if (!event.newValue) {
+          applyDisconnected('Account disconnected in another tab.')
+          return
+        }
+        try {
+          const parsed = JSON.parse(event.newValue)
+          if (parsed && parsed.connected) {
+            const accounts = Array.isArray(parsed.connected_accounts) ? parsed.connected_accounts : []
+            const matched = accounts.find((a: ConnectedAccount) => a.active) || accounts[0]
+            set({
+              connectionState: parsed,
+              connectedAccounts: accounts,
+              selectedAccountKey: matched ? connectionKey(matched) : connectionKey(parsed),
+              connectionReady: true,
+              lastFetchedAt: null,
+              dataError: '',
+            })
+          }
+        } catch {}
+      }
+
+      window.addEventListener('storage', onStorage)
+      return () => {
+        window.removeEventListener('storage', onStorage)
+        if (channel) {
+          try {
+            channel.close()
+          } catch {}
+        }
+      }
+    },
     disconnectAccount: () => {
       // Cancel any in-flight fetchData generations so stale responses never repopulate post-disconnect state
       activeFetchGeneration += 1
+      inFlightFetchPromise = null
+      silentRestoreAttempted = false
       if (typeof window !== 'undefined') {
         try {
           window.localStorage.removeItem(CONNECTION_STORAGE_KEY)
@@ -358,6 +521,7 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
           }).catch(() => {})
         } catch {}
       }
+      broadcastCrossTab({ type: 'SESSION_DISCONNECTED' })
       set({
         connectionState: { connected: false, status: 'disconnected', message: '', access_mode: null, warning: null },
         connectedAccounts: [],
@@ -585,60 +749,115 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
         return
       }
 
-      const clearStaleLocalSession = (message: string) => {
-        if (typeof window !== 'undefined') {
-          try {
-            window.localStorage.removeItem(CONNECTION_STORAGE_KEY)
-          } catch {}
-        }
-        set({
-          connectionState: { connected: false, status: 'disconnected', message },
-          connectedAccounts: [],
-          selectedAccountKey: '',
-          realtimeConnected: false,
-          summary: null,
-          nodes: [],
-          telemetry: [],
-          spend: [],
-          alerts: [],
-          optimizations: [],
-          securityAudit: null,
-          applied: [],
-          freeTierData: null,
-          completeInventory: null,
-          dataSources: {},
-          lastFetchedAt: null,
-          dataError: message,
-          loading: false,
-          syncing: false,
-        })
+      if (!force && inFlightFetchPromise) {
+        return inFlightFetchPromise
       }
 
       // Monotonic request generation prevents older slow responses from overwriting newer state
       const generation = ++activeFetchGeneration
       const isStale = () => generation !== activeFetchGeneration
 
-      // Check backend session state FIRST so a Render restart never triggers 10x 401 console errors
-      try {
-        const sid = typeof window !== 'undefined' ? getClientSessionId() : ''
-        const stateRes = await fetch(apiUrl('/api/v1/connect-cloud/state'), {
-          headers: sid ? { [SESSION_HEADER_NAME]: sid } : undefined,
-        })
-        if (isStale()) return
-        if (stateRes.ok) {
-          const stateBody = await stateRes.json().catch(() => null)
-          if (isStale()) return
-          if (stateBody && typeof stateBody === 'object' && !Array.isArray(stateBody) && stateBody.connected === false) {
-            clearStaleLocalSession(
-              'Your cloud session expired (for example after a server restart). Reconnect your AWS account to resume live monitoring.'
-            )
-            return
+      const runFetch = (async () => {
+        const clearStaleLocalSession = (message: string) => {
+          if (typeof window !== 'undefined') {
+            try {
+              window.localStorage.removeItem(CONNECTION_STORAGE_KEY)
+            } catch {}
+          }
+          set({
+            connectionState: { connected: false, status: 'disconnected', message },
+            connectedAccounts: [],
+            selectedAccountKey: '',
+            connectionReady: false,
+            realtimeConnected: false,
+            summary: null,
+            nodes: [],
+            telemetry: [],
+            spend: [],
+            alerts: [],
+            optimizations: [],
+            securityAudit: null,
+            applied: [],
+            freeTierData: null,
+            completeInventory: null,
+            dataSources: {},
+            lastFetchedAt: null,
+            dataError: message,
+            loading: false,
+            syncing: false,
+          })
+        }
+
+        // Monotonic request generation prevents older slow responses from overwriting newer state
+        const trySilentIamRoleRestore = async (): Promise<boolean> => {
+          if (silentRestoreAttempted) return false
+          const currentConn = get().connectionState
+          const profile = get().rememberedProfile
+          const authMethod = (currentConn?.auth_method || profile?.auth_method || '').toLowerCase()
+          const roleArn = (currentConn?.role_arn || profile?.role_arn || '').trim()
+          if (authMethod !== 'iam_role' || !roleArn) return false
+
+          silentRestoreAttempted = true
+          try {
+            const sid = typeof window !== 'undefined' ? getClientSessionId() : ''
+            const restoreRes = await fetch(apiUrl('/api/v1/connect-cloud'), {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                ...(sid ? { [SESSION_HEADER_NAME]: sid } : {}),
+              },
+              body: JSON.stringify({
+                provider: currentConn?.provider || profile?.provider || 'AWS',
+                account_name: currentConn?.account_name || profile?.account_name || 'AWS Account',
+                region: currentConn?.region || profile?.region || 'us-east-1',
+                auth_method: 'iam_role',
+                role_arn: roleArn,
+                external_id: profile?.external_id || undefined,
+                free_tier_safe_mode: currentConn?.free_tier_safe_mode ?? profile?.free_tier_safe_mode ?? true,
+                include_all_regions: currentConn?.include_all_regions ?? profile?.include_all_regions ?? true,
+                enable_cost_explorer: currentConn?.enable_cost_explorer ?? profile?.enable_cost_explorer ?? false,
+              }),
+            })
+            if (isStale() || !restoreRes.ok) return false
+            const restored = await restoreRes.json().catch(() => null)
+            if (isStale() || !restored || !restored.connected) return false
+            get().completeConnection({
+              connectionState: { ...currentConn, ...restored, connected: true },
+              connectedAccounts: Array.isArray(restored.connected_accounts)
+                ? restored.connected_accounts
+                : get().connectedAccounts,
+            })
+            return true
+          } catch {
+            return false
           }
         }
-      } catch {
-        if (isStale()) return
-        // Ignore pre-check transport failures and fall through to normal error/stale handling
-      }
+
+        // Check backend session state FIRST so a Render restart never triggers 10x 401 console errors
+        try {
+          const sid = typeof window !== 'undefined' ? getClientSessionId() : ''
+          const stateRes = await fetch(apiUrl('/api/v1/connect-cloud/state'), {
+            headers: sid ? { [SESSION_HEADER_NAME]: sid } : undefined,
+          })
+          if (isStale()) return
+          if (stateRes.ok) {
+            const stateBody = await stateRes.json().catch(() => null)
+            if (isStale()) return
+            if (stateBody && typeof stateBody === 'object' && !Array.isArray(stateBody) && stateBody.connected === false) {
+              const recovered = await trySilentIamRoleRestore()
+              if (isStale()) return
+              if (!recovered) {
+                clearStaleLocalSession(
+                  'Your cloud session expired (for example after a server restart). Reconnect your AWS account to resume live monitoring.'
+                )
+                return
+              }
+            }
+          }
+        } catch {
+          if (isStale()) return
+          // Ignore pre-check transport failures and fall through to normal error/stale handling
+        }
 
       // Preserve existing ready statuses during background sync so UI doesn't flicker
       const currentSources = get().dataSources
@@ -705,12 +924,38 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
           })
         ) as Record<string, any>
 
-        // If the backend session expired mid-flight (401), reset cleanly to avoid repeat 401 polling storms
+        // If requests returned 401, verify backend session state before wiping local session
         if (sessionExpired && Object.keys(resolved).length === 0) {
-          clearStaleLocalSession(
-            'Your cloud session expired (for example after a server restart). Reconnect your AWS account to resume live monitoring.'
-          )
-          return
+          let backendConfirmedDisconnected = true
+          try {
+            const sid = typeof window !== 'undefined' ? getClientSessionId() : ''
+            const verifyRes = await fetch(apiUrl('/api/v1/connect-cloud/state'), {
+              headers: sid ? { [SESSION_HEADER_NAME]: sid } : undefined,
+            })
+            if (isStale()) return
+            if (verifyRes.ok) {
+              const verifyBody = await verifyRes.json().catch(() => null)
+              if (verifyBody && verifyBody.connected === true) {
+                backendConfirmedDisconnected = false
+              }
+            }
+          } catch {
+            backendConfirmedDisconnected = false
+          }
+
+          if (backendConfirmedDisconnected) {
+            const recovered = await trySilentIamRoleRestore()
+            if (isStale()) return
+            if (!recovered) {
+              clearStaleLocalSession(
+                'Your cloud session expired (for example after a server restart). Reconnect your AWS account to resume live monitoring.'
+              )
+              return
+            }
+          } else {
+            set({ dataError: 'Temporary authorization hiccup while syncing. Retrying shortly.' })
+            return
+          }
         }
 
         const failed = results
@@ -929,10 +1174,18 @@ export const useDashboardStore = create<DashboardStoreState>((set, get) => {
           lastFetchedAt: Date.now(),
         }))
       } finally {
+        if (inFlightFetchGeneration === generation) {
+          inFlightFetchPromise = null
+        }
         if (!isStale()) {
           set({ syncing: false, loading: false })
         }
       }
+      })()
+
+      inFlightFetchGeneration = generation
+      inFlightFetchPromise = runFetch
+      return runFetch
     },
   }
 })

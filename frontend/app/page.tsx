@@ -31,6 +31,8 @@ export default function Page() {
   const setConnectedAccounts = useDashboardStore((s) => s.setConnectedAccounts)
   const rememberedProfile = useDashboardStore((s) => s.rememberedProfile)
   const setRememberedProfile = useDashboardStore((s) => s.setRememberedProfile)
+  const completeConnection = useDashboardStore((s) => s.completeConnection)
+  const initCrossTabSync = useDashboardStore((s) => s.initCrossTabSync)
   const selectedAccountKey = useDashboardStore((s) => s.selectedAccountKey)
   const setSelectedAccountKey = useDashboardStore((s) => s.setSelectedAccountKey)
   const autoRefresh = useDashboardStore((s) => s.autoRefresh)
@@ -116,6 +118,25 @@ export default function Page() {
 
   useEffect(() => {
     fetchData()
+  }, [fetchData])
+
+  // 4B. Cross-Tab State Sync & Visibility-Aware Refresh
+  useEffect(() => {
+    return initCrossTabSync()
+  }, [initCrossTabSync])
+
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible') return
+      const state = useDashboardStore.getState()
+      if (!state.connectionState?.connected) return
+      const staleMs = Date.now() - (state.lastFetchedAt || 0)
+      if (staleMs > 30000) {
+        fetchData(false)
+      }
+    }
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', handleVisibilityChange)
   }, [fetchData])
 
   // 5A. Persistent TCP WebSocket Real-Time Event Stream (EventBridge/SNS webhooks & instant state pushes)
@@ -385,27 +406,6 @@ export default function Page() {
             connection.account_id ||
             payload?.aws_account_id ||
             payload?.account_id
-          setConnectionState({
-            connected: Boolean(connection.connected ?? true),
-            status: connection.status || 'success',
-            message: connection.message || 'Success',
-            provider: connection.provider || payload?.provider || 'AWS',
-            account_id: resolvedAccountId,
-            aws_account_id: resolvedAccountId,
-            account_name: connection.account_name || payload?.account_name || '',
-            region: connection.region || payload?.region || 'us-east-1',
-            role_arn: connection.role_arn || payload?.role_arn,
-            external_id: connection.external_id || payload?.external_id,
-            auth_method: connection.auth_method || payload?.auth_method || 'iam_role',
-            sso_start_url: connection.sso_start_url || payload?.sso_start_url,
-            sso_region: connection.sso_region || payload?.sso_region,
-            free_tier_safe_mode: connection.free_tier_safe_mode ?? payload?.free_tier_safe_mode ?? true,
-            include_all_regions: connection.include_all_regions ?? payload?.include_all_regions ?? true,
-            enable_cost_explorer: connection.enable_cost_explorer ?? payload?.enable_cost_explorer ?? false,
-            access_mode: connection.access_mode || payload?.access_mode || 'live',
-            warning: connection.warning || payload?.warning || '',
-          })
-          setConnectedAccounts(accounts)
           const profile = {
             provider: connection.provider || payload?.provider || 'AWS',
             account_name: connection.account_name || payload?.account_name || '',
@@ -420,7 +420,30 @@ export default function Page() {
             enable_cost_explorer: connection.enable_cost_explorer ?? payload?.enable_cost_explorer ?? false,
             connected_at: new Date().toISOString(),
           }
-          setRememberedProfile(profile)
+          completeConnection({
+            connectionState: {
+              connected: Boolean(connection.connected ?? true),
+              status: connection.status || 'success',
+              message: connection.message || 'Success',
+              provider: connection.provider || payload?.provider || 'AWS',
+              account_id: resolvedAccountId,
+              aws_account_id: resolvedAccountId,
+              account_name: connection.account_name || payload?.account_name || '',
+              region: connection.region || payload?.region || 'us-east-1',
+              role_arn: connection.role_arn || payload?.role_arn,
+              external_id: connection.external_id || payload?.external_id,
+              auth_method: connection.auth_method || payload?.auth_method || 'iam_role',
+              sso_start_url: connection.sso_start_url || payload?.sso_start_url,
+              sso_region: connection.sso_region || payload?.sso_region,
+              free_tier_safe_mode: connection.free_tier_safe_mode ?? payload?.free_tier_safe_mode ?? true,
+              include_all_regions: connection.include_all_regions ?? payload?.include_all_regions ?? true,
+              enable_cost_explorer: connection.enable_cost_explorer ?? payload?.enable_cost_explorer ?? false,
+              access_mode: connection.access_mode || payload?.access_mode || 'live',
+              warning: connection.warning || payload?.warning || '',
+            },
+            connectedAccounts: accounts,
+            rememberedProfile: profile,
+          })
           fetchData(true)
         }}
       />

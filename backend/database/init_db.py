@@ -18,7 +18,7 @@ try:
         ResourceTelemetry, DailySpendRecord, OptimizationFinding, RemediationAuditLedger,
         Schedule, ScheduledJob, HolidayCalendar, EnvironmentSchedulePolicy,
         ScheduleOverride, ScheduleWaveExecution, AIUsageLedger, GPUException,
-        SLAWatchRecord, GitOpsPullRequestRecord, APIKeyRecord
+        SLAWatchRecord, GitOpsPullRequestRecord, APIKeyRecord, BrowserSessionRecord
     )
 except ImportError:
     from backend.database.connection import sync_engine, SyncSessionLocal
@@ -27,7 +27,7 @@ except ImportError:
         ResourceTelemetry, DailySpendRecord, OptimizationFinding, RemediationAuditLedger,
         Schedule, ScheduledJob, HolidayCalendar, EnvironmentSchedulePolicy,
         ScheduleOverride, ScheduleWaveExecution, AIUsageLedger, GPUException,
-        SLAWatchRecord, GitOpsPullRequestRecord, APIKeyRecord
+        SLAWatchRecord, GitOpsPullRequestRecord, APIKeyRecord, BrowserSessionRecord
     )
 
 logging.basicConfig(level=logging.INFO)

@@ -667,3 +667,21 @@ class GitOpsPullRequestRecord(Base):
         Index("idx_gitops_pr_created", "created_at"),
         Index("idx_gitops_pr_status_rollback", "status", "is_rollback"),
     )
+
+
+class BrowserSessionRecord(Base):
+    """Durable, encrypted store for isolated per-browser session buckets."""
+    __tablename__ = "browser_sessions"
+
+    session_id = Column(String(128), primary_key=True)
+    encrypted_payload = Column(JSONType, default=dict, nullable=False)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    updated_at = Column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+    )
+
+    __table_args__ = (
+        Index("idx_browser_sessions_expires", "expires_at"),
+    )

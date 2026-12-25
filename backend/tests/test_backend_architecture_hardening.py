@@ -158,3 +158,61 @@ def test_hot_path_orm_composite_indexes_declared():
     assert "idx_wave_policy_started" in idx_names(ScheduleWaveExecution)
     assert {"idx_sla_status_breached", "idx_sla_resource"} <= idx_names(SLAWatchRecord)
     assert {"idx_gitops_pr_created", "idx_gitops_pr_status_rollback"} <= idx_names(GitOpsPullRequestRecord)
+
+
+def test_browser_session_bucket_persists_across_memory_eviction_and_stays_isolated():
+    try:
+        from core.session_ctx import current_session_id
+        from database.init_db import initialize_database
+        from microservices import shared_state
+        from schemas import CloudConnectRequest
+    except ImportError:
+        from backend.core.session_ctx import current_session_id
+        from backend.database.init_db import initialize_database
+        from backend.microservices import shared_state
+        from backend.schemas import CloudConnectRequest
+
+    initialize_database()
+    sid_a = "test-browser-session-persist-a"
+    sid_b = "test-browser-session-persist-b"
+
+    tok_a = current_session_id.set(sid_a)
+    try:
+        shared_state.clear_session_credentials()
+        shared_state._save_active_credentials(
+            CloudConnectRequest(
+                provider="AWS",
+                account_name="PersistTestAcct",
+                region="us-east-1",
+                auth_method="iam_role",
+                role_arn="arn:aws:iam::123456789012:role/CloudPulsePersistTest",
+                external_id="ext-secret-123",
+            )
+        )
+        assert shared_state._connection_state()["connected"] is True
+
+        # Simulate server restart / worker switch by wiping in-memory session buckets
+        shared_state._session_buckets.clear()
+
+        hydrated = shared_state._connection_state()
+        assert hydrated["connected"] is True
+        assert hydrated["account_name"] == "PersistTestAcct"
+        assert hydrated["role_arn"] == "arn:aws:iam::123456789012:role/CloudPulsePersistTest"
+    finally:
+        current_session_id.reset(tok_a)
+
+    # Another browser session must remain completely isolated
+    tok_b = current_session_id.set(sid_b)
+    try:
+        assert shared_state._connection_state()["connected"] is False
+    finally:
+        current_session_id.reset(tok_b)
+
+    # Explicit disconnect removes DB persistence as well
+    tok_a2 = current_session_id.set(sid_a)
+    try:
+        shared_state.clear_session_credentials()
+        shared_state._session_buckets.clear()
+        assert shared_state._connection_state()["connected"] is False
+    finally:
+        current_session_id.reset(tok_a2)

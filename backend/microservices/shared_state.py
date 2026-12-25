@@ -124,6 +124,150 @@ def _new_session_bucket() -> Dict[str, Any]:
     }
 
 
+def _get_db_session_models():
+    try:
+        from database.connection import SyncSessionLocal
+        from database.models import BrowserSessionRecord
+    except ImportError:
+        try:
+            from backend.database.connection import SyncSessionLocal
+            from backend.database.models import BrowserSessionRecord
+        except ImportError:
+            return None, None
+    return SyncSessionLocal, BrowserSessionRecord
+
+
+def _load_session_bucket_from_db(sid: str) -> Optional[Dict[str, Any]]:
+    if not sid:
+        return None
+    SyncSessionLocal, BrowserSessionRecord = _get_db_session_models()
+    if not SyncSessionLocal or not BrowserSessionRecord:
+        return None
+    db = None
+    try:
+        db = SyncSessionLocal()
+        row = db.query(BrowserSessionRecord).filter(BrowserSessionRecord.session_id == sid).first()
+        if not row:
+            return None
+        now_dt = datetime.now(timezone.utc)
+        expires_at = row.expires_at
+        if expires_at is not None:
+            if expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if expires_at <= now_dt:
+                db.delete(row)
+                db.commit()
+                return None
+
+        payload = row.encrypted_payload or {}
+        vault = _get_vault()
+        bucket = _new_session_bucket()
+        active_conn = payload.get("active_connection")
+        if isinstance(active_conn, dict) and active_conn:
+            bucket["active_credential"] = vault.decrypt_dict_fields(active_conn)
+
+        accounts = payload.get("connected_accounts", [])
+        if isinstance(accounts, list):
+            bucket["connected_accounts"] = [
+                vault.decrypt_dict_fields(item) for item in accounts if isinstance(item, dict)
+            ]
+
+        revoked = payload.get("revoked_security_groups", [])
+        if isinstance(revoked, list):
+            bucket["revoked_security_groups"].update(revoked)
+
+        bucket["is_demo_mode"] = bool(payload.get("is_demo_mode", False))
+        bucket["last_seen"] = time.time()
+        return bucket
+    except Exception:
+        return None
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+
+def _persist_session_bucket(sid: Optional[str], bucket: Optional[Dict[str, Any]]) -> None:
+    if not sid or bucket is None:
+        return
+    SyncSessionLocal, BrowserSessionRecord = _get_db_session_models()
+    if not SyncSessionLocal or not BrowserSessionRecord:
+        return
+    db = None
+    try:
+        vault = _get_vault()
+        raw_active = bucket.get("active_credential")
+        enc_active = vault.encrypt_dict_fields(raw_active) if isinstance(raw_active, dict) else None
+        enc_accounts = [
+            vault.encrypt_dict_fields(item)
+            for item in (bucket.get("connected_accounts") or [])
+            if isinstance(item, dict)
+        ]
+        now_dt = datetime.now(timezone.utc)
+        expires_at = now_dt + timedelta(seconds=_SESSION_TTL_SECONDS)
+        payload = {
+            "encryption": "fernet-v1",
+            "active_connection": enc_active,
+            "connected_accounts": enc_accounts,
+            "revoked_security_groups": list(bucket.get("revoked_security_groups") or []),
+            "is_demo_mode": bool(bucket.get("is_demo_mode", False)),
+        }
+        db = SyncSessionLocal()
+        row = db.query(BrowserSessionRecord).filter(BrowserSessionRecord.session_id == sid).first()
+        if row is None:
+            row = BrowserSessionRecord(
+                session_id=sid,
+                encrypted_payload=payload,
+                expires_at=expires_at,
+                updated_at=now_dt,
+            )
+            db.add(row)
+        else:
+            row.encrypted_payload = payload
+            row.expires_at = expires_at
+            row.updated_at = now_dt
+        db.commit()
+    except Exception:
+        if db is not None:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+
+def _delete_session_bucket_from_db(sid: Optional[str]) -> None:
+    if not sid:
+        return
+    SyncSessionLocal, BrowserSessionRecord = _get_db_session_models()
+    if not SyncSessionLocal or not BrowserSessionRecord:
+        return
+    db = None
+    try:
+        db = SyncSessionLocal()
+        db.query(BrowserSessionRecord).filter(BrowserSessionRecord.session_id == sid).delete()
+        db.commit()
+    except Exception:
+        if db is not None:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception:
+                pass
+
+
 def _active_bucket() -> Optional[Dict[str, Any]]:
     """
     Returns an isolated session bucket for browser HTTP clients so accounts never leak across devices.
@@ -144,8 +288,16 @@ def _active_bucket() -> Optional[Dict[str, Any]]:
                     _session_buckets.pop(oldest_key, None)
 
             bucket = _session_buckets.get(sid)
+            if bucket is not None:
+                bucket["last_seen"] = now
+                return bucket
+
+        # Hydrate from durable DB outside lock if server restarted or worker switched
+        loaded_bucket = _load_session_bucket_from_db(sid)
+        with _SESSION_LOCK:
+            bucket = _session_buckets.get(sid)
             if bucket is None:
-                bucket = _new_session_bucket()
+                bucket = loaded_bucket if loaded_bucket is not None else _new_session_bucket()
                 _session_buckets[sid] = bucket
             else:
                 bucket["last_seen"] = now
@@ -170,6 +322,8 @@ def clear_session_credentials():
         bucket["last_live_error"] = ""
         bucket["is_demo_mode"] = False
         bucket["store"] = _new_empty_store()
+        sid = _get_session_ctx()[0].get()
+        _delete_session_bucket_from_db(sid)
         return
 
     active_credentials.pop("default", None)
@@ -397,6 +551,8 @@ def _set_connection_mode(access_mode: str, warning: Optional[str] = None):
             creds["warning"] = warning
         else:
             creds.pop("warning", None)
+        sid = _get_session_ctx()[0].get()
+        _persist_session_bucket(sid, bucket)
         return
 
     if not active_credentials.get("default"):
@@ -480,6 +636,8 @@ def _save_active_credentials(
 
     if bucket is not None:
         bucket["last_live_refresh_time"] = 0.0
+        sid = _get_session_ctx()[0].get()
+        _persist_session_bucket(sid, bucket)
     else:
         _last_live_refresh_time = 0.0
         _persist_state()
@@ -724,6 +882,8 @@ def _activate_connected_account(selector: dict) -> dict:
     if bucket is not None:
         bucket["active_credential"] = activated
         bucket["last_live_refresh_time"] = 0.0
+        sid = _get_session_ctx()[0].get()
+        _persist_session_bucket(sid, bucket)
     else:
         active_credentials["default"] = activated
         _last_live_refresh_time = 0.0

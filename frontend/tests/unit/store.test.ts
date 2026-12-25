@@ -344,4 +344,119 @@ describe('Zustand Dashboard Store & Caching Orchestrator', () => {
     expect(useDashboardStore.getState().nodes).toEqual([{ instance_id: 'i-fresh-2', state: 'running' }])
     expect(useDashboardStore.getState().syncing).toBe(false)
   })
+
+  it('completeConnection atomically updates state and localStorage', () => {
+    const storageMap = new Map<string, string>()
+    const prevWindow = (globalThis as any).window
+    ;(globalThis as any).window = {
+      localStorage: {
+        getItem: (k: string) => storageMap.get(k) ?? null,
+        setItem: (k: string, v: string) => {
+          storageMap.set(k, v)
+        },
+        removeItem: (k: string) => {
+          storageMap.delete(k)
+        },
+      },
+    }
+
+    try {
+      useDashboardStore.getState().completeConnection({
+        connectionState: {
+          connected: true,
+          status: 'success',
+          message: 'Connected',
+          provider: 'AWS',
+          account_name: 'AtomicAcct',
+          region: 'us-east-1',
+          auth_method: 'iam_role',
+          role_arn: 'arn:aws:iam::123456789012:role/AtomicRole',
+        },
+        connectedAccounts: [
+          {
+            provider: 'AWS',
+            account_name: 'AtomicAcct',
+            region: 'us-east-1',
+            role_arn: 'arn:aws:iam::123456789012:role/AtomicRole',
+            active: true,
+          },
+        ],
+      })
+
+      const state = useDashboardStore.getState()
+      expect(state.connectionState.connected).toBe(true)
+      expect(state.connectionReady).toBe(true)
+      expect(state.connectedAccounts).toHaveLength(1)
+      expect(state.selectedAccountKey).toContain('AtomicAcct')
+      expect(state.lastFetchedAt).toBeNull()
+      expect(state.dataError).toBe('')
+      expect(storageMap.get('cloudpulse_connection')).toContain('AtomicAcct')
+    } finally {
+      if (prevWindow === undefined) {
+        delete (globalThis as any).window
+      } else {
+        ;(globalThis as any).window = prevWindow
+      }
+    }
+  })
+
+  it('attempts bounded silent IAM role restore when /api/v1/connect-cloud/state reports connected=false', async () => {
+    useDashboardStore.getState().completeConnection({
+      connectionState: {
+        connected: true,
+        status: 'success',
+        message: 'Connected',
+        provider: 'AWS',
+        account_name: 'IamRoleAcct',
+        region: 'us-east-1',
+        auth_method: 'iam_role',
+        role_arn: 'arn:aws:iam::123456789012:role/AutoRestoreRole',
+      },
+      connectedAccounts: [],
+    })
+
+    const mockFetch = vi.fn().mockImplementation((url: string, init?: RequestInit) => {
+      if (url.includes('/api/v1/connect-cloud/state')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ connected: false, status: 'disconnected' }),
+        })
+      }
+      if (url.includes('/api/v1/connect-cloud') && init?.method === 'POST') {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              connected: true,
+              status: 'success',
+              account_name: 'IamRoleAcct',
+              region: 'us-east-1',
+              auth_method: 'iam_role',
+              role_arn: 'arn:aws:iam::123456789012:role/AutoRestoreRole',
+            }),
+        })
+      }
+      if (url.includes('/api/v1/dashboard/summary')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () => Promise.resolve({ total_nodes: 2, running_nodes: 2, stopped_nodes: 0, monthly_spend: 12 }),
+        })
+      }
+      return Promise.resolve({ ok: true, status: 200, json: () => Promise.resolve([]) })
+    })
+    global.fetch = mockFetch as any
+
+    await useDashboardStore.getState().fetchData((path: string) => `http://localhost:8000${path}`, true)
+
+    const state = useDashboardStore.getState()
+    expect(state.connectionState.connected).toBe(true)
+    expect(state.summary?.total_nodes).toBe(2)
+    expect(mockFetch).toHaveBeenCalledWith(
+      'http://localhost:8000/api/v1/connect-cloud',
+      expect.objectContaining({ method: 'POST' })
+    )
+  })
 })
