@@ -45,7 +45,7 @@ export const MobileNavSheet = memo(function MobileNavSheet() {
             </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="mb-1 block text-[10px] text-muted-foreground">Provider</label>
+                <label htmlFor="mobile-provider-select" className="mb-1 block text-[10px] text-muted-foreground">Provider</label>
                 <Select
                   value={provider}
                   onValueChange={(val) => {
@@ -58,7 +58,7 @@ export const MobileNavSheet = memo(function MobileNavSheet() {
                     })
                   }}
                 >
-                  <SelectTrigger className="h-8 w-full border-border bg-background text-xs">
+                  <SelectTrigger id="mobile-provider-select" aria-label="Filter by cloud provider" className="h-8 w-full border-border bg-background text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -71,7 +71,7 @@ export const MobileNavSheet = memo(function MobileNavSheet() {
               </div>
 
               <div>
-                <label className="mb-1 block text-[10px] text-muted-foreground">Currency</label>
+                <label htmlFor="mobile-currency-select" className="mb-1 block text-[10px] text-muted-foreground">Currency</label>
                 <Select
                   value={currency}
                   onValueChange={(val) => {
@@ -84,7 +84,7 @@ export const MobileNavSheet = memo(function MobileNavSheet() {
                     })
                   }}
                 >
-                  <SelectTrigger className="h-8 w-full border-border bg-background text-xs">
+                  <SelectTrigger id="mobile-currency-select" aria-label="Display currency" className="h-8 w-full border-border bg-background text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -105,6 +105,7 @@ export const MobileNavSheet = memo(function MobileNavSheet() {
                 <button
                   key={item.id}
                   type="button"
+                  aria-current={isActive ? 'page' : undefined}
                   onClick={() => {
                     setView(item.id)
                     setMobileNavOpen(false)
@@ -115,7 +116,7 @@ export const MobileNavSheet = memo(function MobileNavSheet() {
                       : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                   }`}
                 >
-                  <Icon className="size-4 shrink-0" />
+                  <Icon className="size-4 shrink-0" aria-hidden="true" />
                   <span className="truncate">{item.label}</span>
                 </button>
               )

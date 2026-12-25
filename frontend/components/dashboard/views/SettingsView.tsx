@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import { Bell, History, Loader2, RefreshCw, Send, Zap } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
@@ -8,17 +8,9 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { SectionTitle } from '@/components/dashboard'
+import { createApiClient, isAbortError } from '@/lib/api-client'
+import { connectionKey } from '@/lib/constants'
 import type { ConnectionState, ConnectedAccount, CloudProfile } from '@/types/dashboard'
-
-function connectionKey(account: any) {
-  return [
-    account?.provider || '',
-    account?.account_name || '',
-    account?.region || '',
-    account?.role_arn || '',
-    account?.access_key_last4 || '',
-  ].join('::')
-}
 
 interface SettingsViewProps {
   connectionState?: ConnectionState
@@ -37,6 +29,8 @@ export function SettingsView({
   selectedAccountKey,
   apiUrl,
 }: SettingsViewProps) {
+  const client = useMemo(() => createApiClient(apiUrl), [apiUrl])
+  const historyAbortRef = useRef<AbortController | null>(null)
   const [orgName, setOrgName] = useState('')
   const [slackWebhookUrl, setSlackWebhookUrl] = useState('')
   const [teamsWebhookUrl, setTeamsWebhookUrl] = useState('')
@@ -65,111 +59,118 @@ export function SettingsView({
   const [testFeedback, setTestFeedback] = useState<{ type: 'success' | 'error'; message: string } | null>(null)
 
   const fetchHistory = useCallback(async () => {
+    historyAbortRef.current?.abort()
+    const controller = new AbortController()
+    historyAbortRef.current = controller
     setLoadingHistory(true)
     try {
-      const res = await fetch(apiUrl('/api/v2/notifications/history'))
-      const data = await res.json()
-      if (Array.isArray(data?.history)) {
+      const data = await client.get<{ history?: any[] }>('/api/v2/notifications/history', {
+        signal: controller.signal,
+      })
+      if (!controller.signal.aborted && Array.isArray(data?.history)) {
         setDeliveryHistory(data.history)
       }
-    } catch {
-      // Ignore background error
+    } catch (err) {
+      if (!isAbortError(err)) {
+        // Ignore background error
+      }
     } finally {
-      setLoadingHistory(false)
+      if (!controller.signal.aborted) setLoadingHistory(false)
     }
-  }, [apiUrl])
+  }, [client])
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
 
     const loadSettings = async () => {
       try {
         const [settingsRes, configRes, historyRes] = await Promise.allSettled([
-          fetch(apiUrl('/api/settings')),
-          fetch(apiUrl('/api/v2/notifications/config')),
-          fetch(apiUrl('/api/v2/notifications/history')),
+          client.get<Record<string, string>>('/api/settings', { signal: controller.signal }),
+          client.get<{
+            alert_rules?: Partial<typeof alertRules>
+            slack_webhook_url?: string
+            teams_webhook_url?: string
+          }>('/api/v2/notifications/config', { signal: controller.signal }),
+          client.get<{ history?: any[] }>('/api/v2/notifications/history', {
+            signal: controller.signal,
+          }),
         ])
+        if (controller.signal.aborted) return
 
-        if (!cancelled && settingsRes.status === 'fulfilled') {
-          const data = await settingsRes.value.json()
-          setOrgName(data?.organization || '')
-          setSlackWebhookUrl(data?.slack_webhook_url || '')
-          setTeamsWebhookUrl(data?.teams_webhook_url || '')
-          setSlackBotToken(data?.slack_bot_token || '')
-          setSlackChannel(data?.slack_channel || 'all-average')
-          setWhatsappTo(data?.whatsapp_to || '')
+        let resolvedSlack = ''
+        let resolvedTeams = ''
+        if (settingsRes.status === 'fulfilled' && settingsRes.value) {
+          const data = settingsRes.value
+          setOrgName(data.organization || '')
+          resolvedSlack = data.slack_webhook_url || ''
+          resolvedTeams = data.teams_webhook_url || ''
+          setSlackWebhookUrl(resolvedSlack)
+          setTeamsWebhookUrl(resolvedTeams)
+          setSlackBotToken(data.slack_bot_token || '')
+          setSlackChannel(data.slack_channel || 'all-average')
+          setWhatsappTo(data.whatsapp_to || '')
         }
 
-        if (!cancelled && configRes.status === 'fulfilled') {
-          const cfg = await configRes.value.json()
-          if (cfg?.alert_rules) {
+        if (configRes.status === 'fulfilled' && configRes.value) {
+          const cfg = configRes.value
+          if (cfg.alert_rules) {
             setAlertRules((prev) => ({ ...prev, ...cfg.alert_rules }))
           }
-          if (cfg?.slack_webhook_url && !slackWebhookUrl) setSlackWebhookUrl(cfg.slack_webhook_url)
-          if (cfg?.teams_webhook_url && !teamsWebhookUrl) setTeamsWebhookUrl(cfg.teams_webhook_url)
+          if (cfg.slack_webhook_url && !resolvedSlack) setSlackWebhookUrl(cfg.slack_webhook_url)
+          if (cfg.teams_webhook_url && !resolvedTeams) setTeamsWebhookUrl(cfg.teams_webhook_url)
         }
 
-        if (!cancelled && historyRes.status === 'fulfilled') {
-          const hist = await historyRes.value.json()
-          if (Array.isArray(hist?.history)) {
-            setDeliveryHistory(hist.history)
-          }
+        if (historyRes.status === 'fulfilled' && Array.isArray(historyRes.value?.history)) {
+          setDeliveryHistory(historyRes.value.history)
         }
       } catch (err) {
-        console.error('Failed to load settings:', err)
+        if (!isAbortError(err)) console.error('Failed to load settings:', err)
       } finally {
-        if (!cancelled) {
+        if (!controller.signal.aborted) {
           setLoaded(true)
         }
       }
     }
 
-    loadSettings()
+    void loadSettings()
 
     return () => {
-      cancelled = true
+      controller.abort()
+      historyAbortRef.current?.abort()
     }
-  }, [apiUrl])
+  }, [client])
 
   const handleSave = async () => {
     setSaving(true)
     setTestFeedback(null)
     try {
       await Promise.all([
-        fetch(apiUrl('/api/settings'), {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            orgName,
-            slackWebhookUrl,
-            teamsWebhookUrl,
-            slackBotToken,
-            slackChannel,
-            whatsappTo,
-          }),
+        client.put('/api/settings', {
+          orgName,
+          slackWebhookUrl,
+          teamsWebhookUrl,
+          slackBotToken,
+          slackChannel,
+          whatsappTo,
         }),
-        fetch(apiUrl('/api/v2/notifications/config'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            slack_webhook_url: slackWebhookUrl,
-            teams_webhook_url: teamsWebhookUrl,
-            slack_bot_token: slackBotToken,
-            slack_channel: slackChannel,
-            whatsapp_to: whatsappTo,
-            alert_rules: alertRules,
-            enabled_channels: {
-              slack: Boolean(slackWebhookUrl || slackBotToken),
-              teams: Boolean(teamsWebhookUrl),
-              whatsapp: Boolean(whatsappTo),
-            },
-          }),
+        client.post('/api/v2/notifications/config', {
+          slack_webhook_url: slackWebhookUrl,
+          teams_webhook_url: teamsWebhookUrl,
+          slack_bot_token: slackBotToken,
+          slack_channel: slackChannel,
+          whatsapp_to: whatsappTo,
+          alert_rules: alertRules,
+          enabled_channels: {
+            slack: Boolean(slackWebhookUrl || slackBotToken),
+            teams: Boolean(teamsWebhookUrl),
+            whatsapp: Boolean(whatsappTo),
+          },
         }),
       ])
       setTestFeedback({ type: 'success', message: 'All workspace & multi-channel notification policies saved successfully.' })
-      fetchHistory()
-    } catch (e: any) {
-      setTestFeedback({ type: 'error', message: `Failed to save settings: ${e.message || e}` })
+      void fetchHistory()
+    } catch (e) {
+      setTestFeedback({ type: 'error', message: `Failed to save settings: ${e instanceof Error ? e.message : e}` })
     } finally {
       setSaving(false)
     }
@@ -181,21 +182,16 @@ export function SettingsView({
     try {
       const ep = channel === 'slack' ? '/api/v2/notifications/slack' : '/api/v2/notifications/teams'
       const targetUrl = channel === 'slack' ? slackWebhookUrl : teamsWebhookUrl
-      const res = await fetch(apiUrl(ep), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          resource_id: 'i-0a106c14603cb65a0',
-          finding_title: `CloudPulse Live ${channel === 'slack' ? 'Slack' : 'Microsoft Teams'} Test Alert`,
-          severity: 'HIGH',
-          current_monthly_spend: 68.4,
-          potential_monthly_savings: 24.5,
-          recommended_action: 'Downsize overprovisioned instance to Graviton t4g.small',
-          webhook_url: targetUrl || undefined,
-        }),
+      const data = await client.post<{ dispatched?: boolean }>(ep, {
+        resource_id: 'i-0a106c14603cb65a0',
+        finding_title: `CloudPulse Live ${channel === 'slack' ? 'Slack' : 'Microsoft Teams'} Test Alert`,
+        severity: 'HIGH',
+        current_monthly_spend: 68.4,
+        potential_monthly_savings: 24.5,
+        recommended_action: 'Downsize overprovisioned instance to Graviton t4g.small',
+        webhook_url: targetUrl || undefined,
       })
-      const data = await res.json()
-      if (data.dispatched) {
+      if (data?.dispatched) {
         setTestFeedback({
           type: 'success',
           message: `✅ Test card dispatched and posted to ${channel === 'slack' ? 'Slack #' + (slackChannel || 'all-average') : 'Microsoft Teams'}!`,
@@ -237,28 +233,31 @@ export function SettingsView({
     setTriggeringIdle(true)
     setTestFeedback(null)
     try {
-      const res = await fetch(apiUrl('/api/v2/notifications/scan-idle-cpu-and-alert'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          window_minutes: winMins,
-          cpu_threshold_percent: cpuThresh,
-          network_threshold_kbps: netThresh,
-          grace_period_minutes: graceMins,
-          dry_run: dryRun,
-          reset_cooldown: overrideOpts?.reset_cooldown ?? false,
-          webhook_url: slackWebhookUrl || undefined,
-          channel: slackChannel || undefined,
-        }),
+      const data = await client.post<{
+        dispatched?: boolean
+        destination?: string
+        cpu_utilization?: number
+        network_kbps?: number
+        instance_name?: string
+        instance_id?: string
+        idle_nodes_detected?: number
+      }>('/api/v2/notifications/scan-idle-cpu-and-alert', {
+        window_minutes: winMins,
+        cpu_threshold_percent: cpuThresh,
+        network_threshold_kbps: netThresh,
+        grace_period_minutes: graceMins,
+        dry_run: dryRun,
+        reset_cooldown: overrideOpts?.reset_cooldown ?? false,
+        webhook_url: slackWebhookUrl || undefined,
+        channel: slackChannel || undefined,
       })
-      const data = await res.json()
       const modeBadge = dryRun ? 'TEST RUN (dry-run)' : 'LIVE SHUTDOWN'
       if (data?.dispatched) {
         setTestFeedback({
           type: 'success',
           message: `🚨 Alert dispatched to ${data.destination || 'Slack'} [${modeBadge}]! Detected low CPU (${data.cpu_utilization}%) & Network (${data.network_kbps} KB/s) on ${data.instance_name || data.instance_id} (${winMins}m window, ${graceMins}m grace).`,
         })
-      } else if (data?.idle_nodes_detected > 0) {
+      } else if ((data?.idle_nodes_detected ?? 0) > 0) {
         setTestFeedback({
           type: 'success',
           message: `⏳ Idle detected on ${data.idle_nodes_detected} instance(s) [${modeBadge}] (${winMins}m window, ${graceMins}m grace). Slack webhook delivery: Not sent — check Slack webhook URL/token.`,
@@ -284,15 +283,13 @@ export function SettingsView({
     setVerifyingActions(true)
     setTestFeedback(null)
     try {
-      const res = await fetch(apiUrl('/api/v2/notifications/slack/verify-actions'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          instance_id: 'i-09f81a2b3c4d5e6f7',
-          dispatch_real_alert: Boolean(slackWebhookUrl || slackBotToken),
-        }),
+      const data = await client.post<{
+        action_pipeline_test?: { actions_functional?: boolean }
+        connectivity?: { target_channel?: string }
+      }>('/api/v2/notifications/slack/verify-actions', {
+        instance_id: 'i-09f81a2b3c4d5e6f7',
+        dispatch_real_alert: Boolean(slackWebhookUrl || slackBotToken),
       })
-      const data = await res.json()
       if (data?.action_pipeline_test?.actions_functional) {
         setTestFeedback({
           type: 'success',

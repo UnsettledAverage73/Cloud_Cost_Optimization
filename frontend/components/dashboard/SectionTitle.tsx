@@ -14,8 +14,8 @@ export const SectionTitle = memo(function SectionTitle({
     <div className="mb-4 sm:mb-6 flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
       <div className="min-w-0 flex-1">
         {eyebrow && (
-          <div className="mb-1.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-cyan-600 dark:text-cyan-400">
-            <span className="size-1.5 rounded-full bg-cyan-600 dark:bg-cyan-400" />
+          <div className="mb-1.5 flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.18em] text-muted-foreground">
+            <span className="size-1.5 rounded-full bg-foreground shrink-0" aria-hidden="true" />
             {eyebrow}
           </div>
         )}

@@ -35,7 +35,7 @@ export function PoliciesTab({
         </div>
       )}
 
-      <Card className="border-white/8 bg-card/70 backdrop-blur">
+      <Card className="border-border bg-card">
         <CardHeader className="pb-3 flex flex-row items-center justify-between gap-2">
           <CardTitle className="text-base font-medium">
             Tag-Based Environment Policies (VMs, RDS, ASG, ECS, K8s)

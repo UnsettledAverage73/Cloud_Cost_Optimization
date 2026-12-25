@@ -1,7 +1,7 @@
 import React, { ReactNode } from 'react'
 import { LucideIcon, Inbox } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
-import { Card, CardContent } from '@/components/ui/card'
+import { Card } from '@/components/ui/card'
 
 interface EmptyStateProps {
   icon?: LucideIcon
@@ -20,12 +20,13 @@ export function EmptyState({
 }: EmptyStateProps) {
   return (
     <div
-      className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-white/10 bg-white/[0.01] p-8 text-center sm:p-12 ${className}`}
+      role="status"
+      className={`flex flex-col items-center justify-center rounded-xl border border-dashed border-border bg-muted/20 p-8 text-center sm:p-12 ${className}`}
     >
-      <div className="flex size-12 items-center justify-center rounded-full border border-white/10 bg-white/5 text-muted-foreground shadow-sm">
-        <Icon className="size-6" />
+      <div className="flex size-12 items-center justify-center rounded-full border border-border bg-muted text-muted-foreground">
+        <Icon className="size-6" aria-hidden="true" />
       </div>
-      <h4 className="mt-3 text-sm font-semibold text-foreground sm:text-base">{title}</h4>
+      <h3 className="mt-3 text-sm font-semibold text-foreground sm:text-base">{title}</h3>
       {description && (
         <p className="mt-1.5 max-w-sm text-xs text-muted-foreground sm:text-sm">
           {description}
@@ -38,7 +39,12 @@ export function EmptyState({
 
 export function MetricCardSkeleton() {
   return (
-    <Card className="border-white/8 bg-card/70 p-5">
+    <Card
+      role="status"
+      aria-busy="true"
+      aria-label="Loading metrics"
+      className="border-border bg-card p-5"
+    >
       <div className="flex items-center justify-between">
         <Skeleton className="h-4 w-28" />
         <Skeleton className="size-5 rounded-full" />
@@ -51,8 +57,13 @@ export function MetricCardSkeleton() {
 
 export function TableSkeleton({ rows = 5, cols = 6 }: { rows?: number; cols?: number }) {
   return (
-    <div className="space-y-3 p-4">
-      <div className="flex items-center justify-between gap-4 border-b border-white/8 pb-3">
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label="Loading table data"
+      className="space-y-3 p-4"
+    >
+      <div className="flex items-center justify-between gap-4 border-b border-border pb-3">
         {Array.from({ length: cols }).map((_, i) => (
           <Skeleton key={i} className="h-4 flex-1" />
         ))}
@@ -70,7 +81,12 @@ export function TableSkeleton({ rows = 5, cols = 6 }: { rows?: number; cols?: nu
 
 export function ChartSkeleton({ height = 'h-64' }: { height?: string }) {
   return (
-    <div className={`flex flex-col justify-end gap-2 p-6 ${height}`}>
+    <div
+      role="status"
+      aria-busy="true"
+      aria-label="Loading chart"
+      className={`flex flex-col justify-end gap-2 p-6 ${height}`}
+    >
       <div className="flex h-full items-end gap-2 sm:gap-4">
         {Array.from({ length: 12 }).map((_, i) => (
           <Skeleton
@@ -80,7 +96,7 @@ export function ChartSkeleton({ height = 'h-64' }: { height?: string }) {
           />
         ))}
       </div>
-      <div className="flex justify-between border-t border-white/8 pt-2">
+      <div className="flex justify-between border-t border-border pt-2">
         <Skeleton className="h-3 w-16" />
         <Skeleton className="h-3 w-16" />
         <Skeleton className="h-3 w-16" />

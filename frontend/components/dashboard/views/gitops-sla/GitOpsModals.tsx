@@ -626,9 +626,9 @@ export function GitOpsModals({
                                 variant="outline"
                                 className={`text-[10px] font-mono ${
                                   item.priority === 'P0'
-                                    ? 'border-red-500/30 bg-red-500/10 text-red-400 font-bold'
+                                    ? 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300 font-bold'
                                     : item.priority === 'P1'
-                                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-400 font-semibold'
+                                    ? 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 font-semibold'
                                     : 'border-border bg-muted text-foreground'
                                 }`}
                               >
@@ -656,7 +656,7 @@ export function GitOpsModals({
                 {postmortemData.lessons_learned && (
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-1">
                     <div className="p-3 rounded-lg border border-emerald-500/20 bg-emerald-500/5">
-                      <span className="text-xs font-semibold text-emerald-400 block mb-1.5">What went well</span>
+                      <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-300 block mb-1.5">What went well</span>
                       <ul className="text-xs text-muted-foreground space-y-1 list-disc list-inside">
                         {postmortemData.lessons_learned.what_went_well?.map((item, idx) => (
                           <li key={idx}>{item}</li>
@@ -664,15 +664,15 @@ export function GitOpsModals({
                       </ul>
                     </div>
                     <div className="p-3 rounded-lg border border-red-500/20 bg-red-500/5">
-                      <span className="text-xs font-semibold text-red-400 block mb-1.5">What went wrong</span>
+                      <span className="text-xs font-semibold text-red-700 dark:text-red-300 block mb-1.5">What went wrong</span>
                       <ul className="text-xs text-muted-foreground space-y-1 list-disc list-inside">
                         {postmortemData.lessons_learned.what_went_wrong?.map((item, idx) => (
                           <li key={idx}>{item}</li>
                         ))}
                       </ul>
                     </div>
-                    <div className="p-3 rounded-lg border border-cyan-500/20 bg-cyan-500/5">
-                      <span className="text-xs font-semibold text-cyan-400 block mb-1.5">Where we got lucky</span>
+                    <div className="p-3 rounded-lg border border-sky-500/20 bg-sky-500/5">
+                      <span className="text-xs font-semibold text-sky-700 dark:text-sky-300 block mb-1.5">Where we got lucky</span>
                       <ul className="text-xs text-muted-foreground space-y-1 list-disc list-inside">
                         {postmortemData.lessons_learned.where_we_got_lucky?.map((item, idx) => (
                           <li key={idx}>{item}</li>

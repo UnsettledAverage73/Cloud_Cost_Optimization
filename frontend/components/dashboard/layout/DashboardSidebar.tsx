@@ -47,13 +47,15 @@ export const DashboardSidebar = memo(function DashboardSidebar() {
                 type="button"
                 onClick={() => setView(item.id)}
                 aria-current={isActive ? 'page' : undefined}
+                aria-label={collapsed ? item.label : undefined}
+                title={collapsed ? item.label : undefined}
                 className={`w-full group relative flex items-center gap-3 rounded-lg px-3 py-2 text-left text-sm transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                   isActive
                     ? 'bg-primary text-primary-foreground font-semibold border border-primary'
                     : 'text-muted-foreground hover:bg-muted hover:text-foreground'
                 }`}
               >
-                <Icon className="size-4 shrink-0 transition-transform duration-150 group-hover:scale-105" />
+                <Icon className="size-4 shrink-0 transition-transform duration-150 group-hover:scale-105" aria-hidden="true" />
                 {!collapsed && <span className="truncate">{item.label}</span>}
                 {item.id === 'security' && !collapsed && (
                   <span className="ml-auto flex size-2 relative" aria-hidden="true">

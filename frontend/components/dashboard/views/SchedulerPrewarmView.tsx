@@ -211,7 +211,7 @@ export function SchedulerPrewarmView({ apiUrl, nodes = [] }: SchedulerPrewarmVie
       />
 
       {predictiveRecommendation && (
-        <div className="rounded-2xl border border-border bg-card p-5">
+        <div className="rounded-xl border border-border bg-card p-5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
             <div className="flex items-start gap-3">
               <div className="size-10 rounded-xl border border-border bg-muted flex items-center justify-center text-foreground shrink-0">
@@ -290,7 +290,7 @@ export function SchedulerPrewarmView({ apiUrl, nodes = [] }: SchedulerPrewarmVie
       {notifyingJobs.length > 0 && (
         <div className="space-y-3">
           {notifyingJobs.map((job) => (
-            <div key={job.id} className="rounded-2xl border border-border bg-card p-5">
+            <div key={job.id} className="rounded-xl border border-border bg-card p-5">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                 <div className="flex items-start gap-3">
                   <div className="size-10 rounded-xl border border-border bg-muted flex items-center justify-center text-foreground shrink-0 animate-pulse">
@@ -480,7 +480,7 @@ export function SchedulerPrewarmView({ apiUrl, nodes = [] }: SchedulerPrewarmVie
           </Button>
         </div>
         <span className="text-xs text-muted-foreground hidden sm:inline">
-          Timezone: <span className="font-mono text-slate-300">Asia/Kolkata (IST)</span>
+          Timezone: <span className="font-mono text-foreground font-medium">Asia/Kolkata (IST)</span>
         </span>
       </div>
 

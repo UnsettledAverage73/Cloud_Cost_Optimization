@@ -18,7 +18,7 @@ interface SchedulesTabProps {
 
 export function SchedulesTab({ schedules, loading, onOpenCreate, onDelete }: SchedulesTabProps) {
   return (
-    <Card className="border-white/8 bg-card/70 backdrop-blur">
+    <Card className="border-border bg-card">
       <CardHeader className="pb-3">
         <CardTitle className="text-base font-medium flex items-center justify-between">
           <span>Configured Instance Schedules</span>

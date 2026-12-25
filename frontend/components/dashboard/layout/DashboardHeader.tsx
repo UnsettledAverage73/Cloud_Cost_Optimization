@@ -89,9 +89,9 @@ export const DashboardHeader = memo(function DashboardHeader({
         </Button>
 
         <div className="flex items-center gap-2">
-          <h1 className="text-sm sm:text-base font-bold text-foreground tracking-tight">
+          <span className="text-sm sm:text-base font-bold text-foreground tracking-tight">
             {currentNavItem?.label || 'Dashboard'}
-          </h1>
+          </span>
         </div>
       </div>
 
@@ -134,7 +134,10 @@ export const DashboardHeader = memo(function DashboardHeader({
                 }
               }}
             >
-              <SelectTrigger className="h-8 sm:h-9 max-w-[130px] sm:max-w-[200px] border-border bg-card text-xs font-medium">
+              <SelectTrigger
+                aria-label="Switch connected cloud account"
+                className="h-8 sm:h-9 max-w-[130px] sm:max-w-[200px] border-border bg-card text-xs font-medium"
+              >
                 <span className="truncate flex items-center gap-1.5">
                   <span className="size-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
                   {(() => {
@@ -158,7 +161,7 @@ export const DashboardHeader = memo(function DashboardHeader({
                     {account?.active ? ' · Active' : ''}
                   </SelectItem>
                 ))}
-                <SelectItem value="__disconnect__" className="text-red-500 focus:text-red-400">
+                <SelectItem value="__disconnect__" className="text-red-700 dark:text-red-400 focus:text-red-800 dark:focus:text-red-300">
                   Disconnect Account
                 </SelectItem>
               </SelectContent>
@@ -181,7 +184,10 @@ export const DashboardHeader = memo(function DashboardHeader({
               })
             }}
           >
-            <SelectTrigger className="hidden h-9 w-28 border-border bg-card text-xs font-medium sm:flex">
+            <SelectTrigger
+              aria-label="Filter by cloud provider"
+              className="hidden h-9 w-28 border-border bg-card text-xs font-medium sm:flex"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -208,7 +214,10 @@ export const DashboardHeader = memo(function DashboardHeader({
               })
             }}
           >
-            <SelectTrigger className="hidden h-9 w-28 border-border bg-card text-xs font-medium sm:flex">
+            <SelectTrigger
+              aria-label="Display currency"
+              className="hidden h-9 w-28 border-border bg-card text-xs font-medium sm:flex"
+            >
               <SelectValue />
             </SelectTrigger>
             <SelectContent>
@@ -239,6 +248,8 @@ export const DashboardHeader = memo(function DashboardHeader({
         {/* Live TCP WebSocket Status Badge */}
         {isConnected && (
           <div
+            role="status"
+            aria-live="polite"
             className={`hidden xl:flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-mono font-medium ${
               realtimeConnected
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
@@ -250,7 +261,10 @@ export const DashboardHeader = memo(function DashboardHeader({
                 : 'TCP WebSocket reconnecting — polling fallback active'
             }
           >
-            <span className={`size-1.5 rounded-full ${realtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`} />
+            <span
+              className={`size-1.5 rounded-full ${realtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`}
+              aria-hidden="true"
+            />
             <span>{realtimeConnected ? 'TCP Live' : 'Polling'}</span>
           </div>
         )}
@@ -259,6 +273,7 @@ export const DashboardHeader = memo(function DashboardHeader({
         <Button
           variant={effectiveAutoRefresh ? 'secondary' : 'ghost'}
           size="sm"
+          aria-pressed={effectiveAutoRefresh}
           onClick={() => {
             toggleAutoRefresh()
             toast({

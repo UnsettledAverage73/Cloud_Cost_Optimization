@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useMemo, useRef } from 'react'
 import {
   Activity,
   AlertCircle,
@@ -24,6 +24,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { TableSkeleton } from '@/components/empty-state'
 import { MetricCard, SectionTitle, SectionStatusBadge } from '@/components/dashboard'
 import { useOptimisticToast } from '@/components/ui/optimistic-toast'
+import { createApiClient, isAbortError } from '@/lib/api-client'
 import { formatInteger } from '@/lib/formatters'
 import type { SecurityAudit } from '@/types/dashboard'
 
@@ -50,6 +51,8 @@ export function SecurityView({
   revokeSecurityGroupLocally,
 }: SecurityViewProps) {
   const { toast } = useOptimisticToast()
+  const client = useMemo(() => createApiClient(apiUrl), [apiUrl])
+  const gpuAbortRef = useRef<AbortController | null>(null)
   const exposedSecurityGroups = (audit as any)?.exposed_security_groups || []
   const allSecurityGroups = ((audit as any)?.all_security_groups && (audit as any).all_security_groups.length > 0)
     ? (audit as any).all_security_groups
@@ -67,37 +70,49 @@ export function SecurityView({
   const [gpuSubmitting, setGpuSubmitting] = useState(false)
 
   const fetchGpuGovernance = useCallback(async () => {
+    gpuAbortRef.current?.abort()
+    const controller = new AbortController()
+    gpuAbortRef.current = controller
     try {
-      const [aRes, eRes] = await Promise.all([
-        fetch(apiUrl('/api/v2/gpu/audit')),
-        fetch(apiUrl('/api/v2/gpu/exceptions')),
+      const [aRes, eRes] = await Promise.allSettled([
+        client.get('/api/v2/gpu/audit', { signal: controller.signal }),
+        client.get<{ exceptions?: any[] }>('/api/v2/gpu/exceptions', { signal: controller.signal }),
       ])
-      if (aRes.ok) setGpuAudit(await aRes.json())
-      if (eRes.ok) {
-        const d = await eRes.json()
-        setGpuExceptions(Array.isArray(d?.exceptions) ? d.exceptions : [])
+      if (controller.signal.aborted) return
+      if (aRes.status === 'fulfilled') setGpuAudit(aRes.value)
+      if (eRes.status === 'fulfilled') {
+        setGpuExceptions(Array.isArray(eRes.value?.exceptions) ? eRes.value.exceptions : [])
       }
-    } catch {
-      // Governance panel degrades quietly when offline
+    } catch (err) {
+      if (!isAbortError(err)) {
+        // Governance panel degrades quietly when offline
+      }
     }
-  }, [apiUrl])
+  }, [client])
 
   useEffect(() => {
-    fetchGpuGovernance()
+    void fetchGpuGovernance()
+    return () => {
+      gpuAbortRef.current?.abort()
+    }
   }, [fetchGpuGovernance])
 
   const handleGpuExceptionAction = async (exceptionId: string, action: 'approve' | 'reject' | 'revoke') => {
     setGpuSubmitting(true)
     try {
-      const res = await fetch(apiUrl(`/api/v2/gpu/exceptions/${exceptionId}/${action}`), { method: 'POST' })
-      if (res.ok) {
-        toast({
-          title: `GPU Exception ${action}d`,
-          description: `Updated exception ${exceptionId.slice(0, 8)} status.`,
-          type: 'success',
-        })
-        fetchGpuGovernance()
-      }
+      await client.post(`/api/v2/gpu/exceptions/${exceptionId}/${action}`)
+      toast({
+        title: `GPU Exception ${action}d`,
+        description: `Updated exception ${exceptionId.slice(0, 8)} status.`,
+        type: 'success',
+      })
+      void fetchGpuGovernance()
+    } catch (err) {
+      toast({
+        title: 'GPU Exception Update Failed',
+        description: err instanceof Error ? err.message : 'Request failed',
+        type: 'error',
+      })
     } finally {
       setGpuSubmitting(false)
     }
@@ -132,38 +147,21 @@ export function SecurityView({
     })
 
     try {
-      const endpoint = apiUrl ? apiUrl('/api/security/revoke') : '/api/security/revoke'
-      const res = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ groupId: targetId, groupName: targetName }),
+      await client.post('/api/security/revoke', { groupId: targetId, groupName: targetName })
+      setFeedback({
+        type: 'success',
+        message: `Public ingress (0.0.0.0/0) successfully revoked for ${targetName}.`,
       })
-      if (res.ok) {
-        setFeedback({
-          type: 'success',
-          message: `Public ingress (0.0.0.0/0) successfully revoked for ${targetName}.`,
-        })
-        onRefresh?.(true)
-      } else {
-        const err = await res.json().catch(() => ({}))
-        setFeedback({
-          type: 'error',
-          message: err.detail || 'Failed to revoke security group ingress.',
-        })
-        toast({
-          title: 'Revocation Sync Failed',
-          description: err.detail || 'Failed to revoke security group on provider.',
-          type: 'error',
-        })
-      }
-    } catch (e: any) {
+      onRefresh?.(true)
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed to revoke security group ingress.'
       setFeedback({
         type: 'error',
-        message: e?.message || 'Network error while attempting revocation.',
+        message,
       })
       toast({
-        title: 'Network Sync Error',
-        description: e?.message || 'Network error while contacting CloudPulse backend.',
+        title: 'Revocation Sync Failed',
+        description: message,
         type: 'error',
       })
     } finally {
@@ -182,23 +180,26 @@ export function SecurityView({
 
       {feedback && (
         <div
+          role="status"
+          aria-live="polite"
           className="mb-4 flex items-center justify-between rounded-lg border border-border bg-card p-3 text-xs text-foreground shadow-xs"
         >
           <div className="flex items-center gap-2">
             {feedback.type === 'success' ? (
-              <CheckCircle2 className="size-4 shrink-0 text-foreground" />
+              <CheckCircle2 className="size-4 shrink-0 text-foreground" aria-hidden="true" />
             ) : (
-              <AlertCircle className="size-4 shrink-0 text-foreground" />
+              <AlertCircle className="size-4 shrink-0 text-foreground" aria-hidden="true" />
             )}
             <span>{feedback.message}</span>
           </div>
           <Button
             variant="ghost"
             size="icon"
-            className="size-5 hover:bg-transparent text-muted-foreground hover:text-white"
+            aria-label="Dismiss feedback"
+            className="size-5 hover:bg-muted text-muted-foreground hover:text-foreground"
             onClick={() => setFeedback(null)}
           >
-            <X className="size-3" />
+            <X className="size-3" aria-hidden="true" />
           </Button>
         </div>
       )}
@@ -228,7 +229,7 @@ export function SecurityView({
       </div>
 
       <Tabs value={tab} onValueChange={(val) => setTab(val ?? 'groups')}>
-        <TabsList className="mb-4 bg-white/5 w-full sm:w-auto overflow-x-auto justify-start max-w-full">
+        <TabsList className="mb-4 bg-muted w-full sm:w-auto overflow-x-auto justify-start max-w-full">
           <TabsTrigger value="groups">Security groups ({allSecurityGroups.length})</TabsTrigger>
           <TabsTrigger value="ips">Elastic IPs & NAT</TabsTrigger>
           <TabsTrigger value="logs">CloudWatch logs</TabsTrigger>

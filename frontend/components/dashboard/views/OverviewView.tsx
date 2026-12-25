@@ -1,6 +1,6 @@
 'use client'
 
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useMemo } from 'react'
 import {
   AlertTriangle,
   ArrowDownRight,
@@ -24,6 +24,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState, MetricCardSkeleton } from '@/components/empty-state'
 import { MetricCard, SectionTitle, SectionStatusBadge } from '@/components/dashboard'
+import { createApiClient, isAbortError } from '@/lib/api-client'
 import { formatCurrency, formatInteger } from '@/lib/formatters'
 import { useDashboardStore } from '@/stores/useDashboardStore'
 import type {
@@ -142,6 +143,7 @@ export function OverviewView({
   currency = 'USD',
   apiUrl,
 }: OverviewViewProps) {
+  const client = useMemo(() => createApiClient(apiUrl), [apiUrl])
   const storeFreeTierData = useDashboardStore((s) => s.freeTierData)
   const freeTierData = freeTierProp !== undefined ? freeTierProp : storeFreeTierData
   const accountPlanInfo = normalizeAccountPlan(freeTierData?.account_plan)
@@ -159,30 +161,35 @@ export function OverviewView({
   const lastSynced = summary?.last_synced ? new Date(summary.last_synced).toLocaleString() : 'Just now'
 
   useEffect(() => {
-    let cancelled = false
+    const controller = new AbortController()
     const fetchPov = async () => {
       setPovLoading(true)
       try {
-        const [povRes, catRes] = await Promise.all([
-          fetch(apiUrl(`/api/v2/analytics/pov/summary?currency=${currency}&rate=84.0`)),
-          fetch(apiUrl('/api/v2/reports/catalog'))
+        const [povRes, catRes] = await Promise.allSettled([
+          client.get<Record<string, unknown>>(
+            `/api/v2/analytics/pov/summary?currency=${currency}&rate=84.0`,
+            { signal: controller.signal }
+          ),
+          client.get<{ catalog?: unknown[] }>('/api/v2/reports/catalog', {
+            signal: controller.signal,
+          }),
         ])
-        if (povRes.ok && !cancelled) setPovData(await povRes.json())
-        if (catRes.ok && !cancelled) {
-          const d = await catRes.json()
-          if (Array.isArray(d?.catalog)) setReportCatalog(d.catalog)
+        if (controller.signal.aborted) return
+        if (povRes.status === 'fulfilled') setPovData(povRes.value)
+        if (catRes.status === 'fulfilled' && Array.isArray(catRes.value?.catalog)) {
+          setReportCatalog(catRes.value.catalog)
         }
       } catch (e) {
-        console.error('PoV load error:', e)
+        if (!isAbortError(e)) console.error('PoV load error:', e)
       } finally {
-        if (!cancelled) setPovLoading(false)
+        if (!controller.signal.aborted) setPovLoading(false)
       }
     }
-    fetchPov()
+    void fetchPov()
     return () => {
-      cancelled = true
+      controller.abort()
     }
-  }, [apiUrl, currency])
+  }, [client, currency])
 
   return (
     <>

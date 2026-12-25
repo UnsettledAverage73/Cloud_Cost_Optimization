@@ -39,7 +39,7 @@ export function TurnOnTab({
 }: TurnOnTabProps) {
   return (
     <div className="space-y-4">
-      <Card className="border-white/8 bg-card/70 backdrop-blur">
+      <Card className="border-border bg-card">
         <CardHeader className="pb-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <CardTitle className="text-base font-semibold">Priority Auto Turn-On Automation</CardTitle>
@@ -103,19 +103,19 @@ export function TurnOnTab({
           </div>
 
           {selectedStrategyArtifact && (
-            <div className="rounded-lg border border-border bg-slate-950 p-3.5 space-y-2 text-xs">
-              <div className="flex items-center justify-between text-slate-200">
+            <div className="rounded-lg border border-border bg-muted/40 p-3.5 space-y-2 text-xs">
+              <div className="flex items-center justify-between text-foreground">
                 <span className="font-semibold">
                   Generated Blueprint: {selectedStrategyArtifact.strategy?.name}
                 </span>
-                <Button size="sm" variant="ghost" className="h-6 text-[11px] text-slate-300" onClick={onCloseArtifact}>
+                <Button size="sm" variant="ghost" className="h-6 text-[11px] text-muted-foreground hover:text-foreground" onClick={onCloseArtifact}>
                   Close
                 </Button>
               </div>
               {Object.entries(selectedStrategyArtifact.artifacts || {}).map(([name, content]) => (
                 <div key={name} className="space-y-1">
-                  <div className="text-[10px] font-mono text-cyan-300 uppercase">{name}</div>
-                  <pre className="max-h-56 overflow-auto rounded border border-white/10 bg-black/60 p-2.5 font-mono text-[11px] text-emerald-300">
+                  <div className="text-[10px] font-mono text-muted-foreground uppercase font-semibold">{name}</div>
+                  <pre className="max-h-56 overflow-auto rounded border border-border bg-background p-2.5 font-mono text-[11px] text-foreground">
                     {String(content)}
                   </pre>
                 </div>

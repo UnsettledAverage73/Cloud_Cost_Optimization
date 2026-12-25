@@ -28,7 +28,7 @@ export function WatchdogTab({
   onSelectRollbackWatch,
 }: WatchdogTabProps) {
   return (
-    <Card className="border-white/8 bg-card/70">
+    <Card className="border-border bg-card">
       <CardHeader>
         <div>
           <CardTitle className="text-base">CloudWatch Post-Remediation Telemetry Watchdog</CardTitle>
@@ -39,8 +39,12 @@ export function WatchdogTab({
       </CardHeader>
       <CardContent>
         {loading ? (
-          <div className="py-12 text-center text-xs text-muted-foreground flex items-center justify-center gap-2">
-            <Loader2 className="size-4 animate-spin text-cyan-400" /> Loading active SLA watches...
+          <div
+            role="status"
+            aria-busy="true"
+            className="py-12 text-center text-xs text-muted-foreground flex items-center justify-center gap-2"
+          >
+            <Loader2 className="size-4 animate-spin text-foreground" aria-hidden="true" /> Loading active SLA watches...
           </div>
         ) : watches.length === 0 ? (
           <div className="py-12 text-center text-xs text-muted-foreground">
@@ -54,10 +58,10 @@ export function WatchdogTab({
                 aria-live="polite"
                 className={`p-3 rounded-lg text-xs border ${
                   evalFeedback.type === 'success'
-                    ? 'bg-emerald-400/10 text-emerald-300 border-emerald-400/20'
+                    ? 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border-emerald-500/30'
                     : evalFeedback.type === 'warning'
-                    ? 'bg-amber-400/10 text-amber-300 border-amber-400/20'
-                    : 'bg-red-400/10 text-red-300 border-red-400/20'
+                    ? 'bg-amber-500/10 text-amber-800 dark:text-amber-300 border-amber-500/30'
+                    : 'bg-red-500/10 text-red-800 dark:text-red-300 border-red-500/30'
                 }`}
               >
                 {evalFeedback.message}

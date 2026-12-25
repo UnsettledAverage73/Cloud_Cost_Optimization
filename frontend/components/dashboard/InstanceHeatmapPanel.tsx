@@ -173,7 +173,7 @@ export function InstanceHeatmapPanel({ node, apiUrl, compact = false }: Instance
           </div>
           <div className="rounded-lg border border-border bg-muted/30 p-2.5">
             <div className="text-[10px] text-muted-foreground flex items-center gap-1">
-              <Clock className="size-3 text-sky-400" />Idle Hours (&lt;10%)
+              <Clock className="size-3 text-sky-700 dark:text-sky-400" aria-hidden="true" />Idle Hours (&lt;10%)
             </div>
             <div className="font-mono text-sm font-bold mt-0.5">
               {data.summary.idle_hours} / {data.summary.total_hours}h

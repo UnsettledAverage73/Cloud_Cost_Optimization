@@ -1,30 +1,65 @@
 'use client'
 
-import { useState, useEffect, useRef } from 'react'
-import { FileText, Loader2, Send, Sparkles, Cpu, ShieldCheck, Zap } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Cpu, Loader2, Send, ShieldCheck, Sparkles, Zap } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
 import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { SectionTitle } from '@/components/dashboard'
-
 import { RichChatRenderer } from '@/components/dashboard/chat/RichChatRenderer'
+import { createApiClient, isAbortError } from '@/lib/api-client'
+
+interface RoutingMetrics {
+  total_requests?: number
+  tier0_zero_llm?: number
+  tier1_fast?: number
+  tier2_standard?: number
+  tier3_frontier?: number
+  cache_and_dedup_hit_rate_pct?: number
+  estimated_savings_usd?: number
+  daily_budget_usd?: number
+}
+
+interface ArchitectChatResponse {
+  answer?: string
+  provider?: string
+  tool_called?: string
+  confidence?: number
+  latency_ms?: number
+  execution_plan?: string[]
+}
+
+interface ChatMessage {
+  role: 'user' | 'assistant'
+  text: string
+  model?: string
+  tool?: string
+  confidence?: number
+  decisionProvider?: string
+  latencyMs?: number
+  executionPlan?: string[]
+}
 
 interface CopilotViewProps {
   apiUrl: (path: string) => string
 }
 
+const SUGGESTION_CHIPS = [
+  'Compare m5.2xlarge with Graviton pricing',
+  'Why did our compute cost spike on Friday?',
+  'Generate a terraform pull request to downsize idle compute',
+  'Inspect CloudWatch P95 telemetry series',
+  'Check SLA safety guardrail before modifying nodes',
+  'List unattached EBS volumes and exposed security groups',
+] as const
+
 export function CopilotView({ apiUrl }: CopilotViewProps) {
-  const [messages, setMessages] = useState<Array<{
-    role: 'user' | 'assistant'
-    text: string
-    model?: string
-    tool?: string
-    confidence?: number
-    decisionProvider?: string
-    latencyMs?: number
-    executionPlan?: string[]
-  }>>([
+  const client = useMemo(() => createApiClient(apiUrl), [apiUrl])
+  const chatAbortRef = useRef<AbortController | null>(null)
+  const messagesEndRef = useRef<HTMLDivElement | null>(null)
+
+  const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: 'assistant',
       text: "👋 Welcome to **Jew System Architect**, the autonomous One-Model Cloud Architect agent.\n\nPowered by **SemIf (OpenJev open-source)** for sub-millisecond System-1 tool decision-making and instrumented with **LangSmith** tracing.\n\nI continuously perceive and optimize:\n- ⚡ **Live AWS CloudWatch Telemetry** (P95/P99 CPU, Memory, IOPS series)\n- 🛡️ **CloudTrail Spike Forensics** (Principal actors, CI/CD pipeline attribution)\n- 💰 **Real-Time AWS Pricing Rate Cards** (Graviton ARM64 rightsizing ROI)\n- 🛠️ **Automated OpenTofu / Terraform PRs** (Zero-downtime safe IaC remediation)\n- ⏱️ **SLA Safety Watchdog** (60-minute automated rollback guardrails)\n\nAsk me anything or select a prompt below!",
@@ -34,20 +69,25 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
   ])
   const [input, setInput] = useState('')
   const [loading, setLoading] = useState(false)
-  const [routingMetrics, setRoutingMetrics] = useState<any>(null)
-  const messagesEndRef = useRef<HTMLDivElement | null>(null)
+  const [routingMetrics, setRoutingMetrics] = useState<RoutingMetrics | null>(null)
 
-  const fetchRoutingMetrics = () => {
-    fetch(apiUrl('/api/v2/ai/routing-metrics'))
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => { if (d) setRoutingMetrics(d) })
-      .catch(() => {})
-  }
+  const fetchRoutingMetrics = useCallback(async (signal?: AbortSignal) => {
+    try {
+      const data = await client.get<RoutingMetrics>('/api/v2/ai/routing-metrics', { signal })
+      if (!signal?.aborted && data) setRoutingMetrics(data)
+    } catch {
+      // Routing metrics are advisory; ignore fetch errors silently
+    }
+  }, [client])
 
   useEffect(() => {
-    fetchRoutingMetrics()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+    const controller = new AbortController()
+    void fetchRoutingMetrics(controller.signal)
+    return () => {
+      controller.abort()
+      chatAbortRef.current?.abort()
+    }
+  }, [fetchRoutingMetrics])
 
   useEffect(() => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
@@ -56,17 +96,22 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
   const sendMessage = async (queryText: string) => {
     const text = queryText.trim()
     if (!text || loading) return
+
+    chatAbortRef.current?.abort()
+    const controller = new AbortController()
+    chatAbortRef.current = controller
+
     setInput('')
     setMessages((prev) => [...prev, { role: 'user', text }])
     setLoading(true)
 
     try {
-      const res = await fetch(apiUrl('/api/v2/architect/chat'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ message: text, query: text, history: [] }),
-      })
-      const data = await res.json()
+      const data = await client.post<ArchitectChatResponse>(
+        '/api/v2/architect/chat',
+        { message: text, query: text, history: [] },
+        { signal: controller.signal }
+      )
+      if (controller.signal.aborted) return
       setMessages((prev) => [
         ...prev,
         {
@@ -80,29 +125,24 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
           executionPlan: data.execution_plan || [],
         },
       ])
-    } catch (err: any) {
+    } catch (err) {
+      if (isAbortError(err)) return
+      const message = err instanceof Error ? err.message : String(err)
       setMessages((prev) => [
         ...prev,
         {
           role: 'assistant',
-          text: `⚠️ Error communicating with Jew System Architect: ${err?.message || err}`,
+          text: `⚠️ Error communicating with Jew System Architect: ${message}`,
           model: 'error',
         },
       ])
     } finally {
-      setLoading(false)
-      fetchRoutingMetrics()
+      if (!controller.signal.aborted) {
+        setLoading(false)
+        void fetchRoutingMetrics()
+      }
     }
   }
-
-  const chips = [
-    'Compare m5.2xlarge with Graviton pricing',
-    'Why did our compute cost spike on Friday?',
-    'Generate a terraform pull request to downsize idle compute',
-    'Inspect CloudWatch P95 telemetry series',
-    'Check SLA safety guardrail before modifying nodes',
-    'List unattached EBS volumes and exposed security groups',
-  ]
 
   return (
     <>
@@ -113,29 +153,32 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
         action={
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-xs text-foreground shadow-xs">
-              <Zap className="size-3.5 text-foreground" />
-              <span>Decision Engine: <strong>SemIf (OpenJev)</strong></span>
+              <Zap className="size-3.5 text-foreground" aria-hidden="true" />
+              <span>
+                Decision Engine: <strong>SemIf (OpenJev)</strong>
+              </span>
             </div>
             <div className="flex items-center gap-2 rounded-full border border-border bg-muted px-3 py-1 text-xs text-muted-foreground shadow-xs">
-              <ShieldCheck className="size-3.5 text-foreground" />
-              <span>LangSmith: <strong>Active</strong></span>
+              <ShieldCheck className="size-3.5 text-foreground" aria-hidden="true" />
+              <span>
+                LangSmith: <strong>Active</strong>
+              </span>
             </div>
           </div>
         }
       />
 
-      {/* Decision Status Bar */}
       <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-2.5 text-xs shadow-sm">
         <div className="flex flex-wrap items-center gap-3">
           <span className="flex items-center gap-1.5 font-medium text-foreground">
-            <span className="size-2 rounded-full bg-foreground" />
+            <span className="size-2 rounded-full bg-foreground" aria-hidden="true" />
             Decision Engine Online
           </span>
-          <span className="text-border">|</span>
+          <span className="text-border" aria-hidden="true">|</span>
           <span className="text-muted-foreground">
             Model: <strong className="text-foreground font-mono">SemIf (OpenJev / Jev drop-in)</strong>
           </span>
-          <span className="text-border">|</span>
+          <span className="text-border" aria-hidden="true">|</span>
           <span className="text-muted-foreground">
             Latency Target: <strong className="text-foreground font-mono">&lt; 15ms</strong>
           </span>
@@ -162,18 +205,19 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
           <div>
             <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Tier Mix (0/1/2/3)</div>
             <div className="font-mono font-semibold text-foreground">
-              {routingMetrics.tier0_zero_llm ?? 0}/{routingMetrics.tier1_fast ?? 0}/{routingMetrics.tier2_standard ?? 0}/{routingMetrics.tier3_frontier ?? 0}
+              {routingMetrics.tier0_zero_llm ?? 0}/{routingMetrics.tier1_fast ?? 0}/
+              {routingMetrics.tier2_standard ?? 0}/{routingMetrics.tier3_frontier ?? 0}
             </div>
           </div>
           <div>
             <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Cache & Dedup Hit Rate</div>
-            <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+            <div className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
               {Number(routingMetrics.cache_and_dedup_hit_rate_pct ?? 0).toFixed(1)}%
             </div>
           </div>
           <div>
             <div className="text-[10px] uppercase tracking-wider text-muted-foreground">Est. Routing Savings</div>
-            <div className="font-mono font-semibold text-emerald-600 dark:text-emerald-400">
+            <div className="font-mono font-semibold text-emerald-700 dark:text-emerald-300">
               ${Number(routingMetrics.estimated_savings_usd ?? 0).toFixed(4)}
             </div>
           </div>
@@ -186,11 +230,12 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
         </div>
       )}
 
-      <div className="mb-4 flex flex-wrap gap-2">
-        {chips.map((chip, i) => (
+      <div className="mb-4 flex flex-wrap gap-2" role="group" aria-label="Suggested prompts">
+        {SUGGESTION_CHIPS.map((chip) => (
           <button
-            key={i}
-            onClick={() => sendMessage(chip)}
+            key={chip}
+            type="button"
+            onClick={() => void sendMessage(chip)}
             disabled={loading}
             className="rounded-full border border-border bg-card px-3 py-1.5 text-xs text-muted-foreground transition hover:border-foreground hover:bg-muted hover:text-foreground disabled:opacity-50 shadow-xs"
           >
@@ -201,7 +246,12 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
 
       <Card className="flex flex-col border-border bg-card shadow-sm">
         <CardContent className="flex flex-1 flex-col gap-4 p-4 lg:p-6">
-          <div className="flex flex-col gap-4 overflow-y-auto" style={{ minHeight: '380px', maxHeight: '520px' }}>
+          <div
+            role="log"
+            aria-live="polite"
+            aria-label="Architect conversation"
+            className="flex flex-col gap-4 overflow-y-auto min-h-96 max-h-[32rem]"
+          >
             {messages.map((m, idx) => (
               <div
                 key={idx}
@@ -209,7 +259,7 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
               >
                 {m.role === 'assistant' && (
                   <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground border border-border">
-                    <Cpu className="size-4 text-foreground" />
+                    <Cpu className="size-4 text-foreground" aria-hidden="true" />
                   </div>
                 )}
                 <div
@@ -247,14 +297,14 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
                   {m.role === 'assistant' ? (
                     <RichChatRenderer content={m.text} />
                   ) : (
-                    <div className="whitespace-pre-wrap font-sans leading-relaxed">
-                      {m.text}
-                    </div>
+                    <div className="whitespace-pre-wrap font-sans leading-relaxed">{m.text}</div>
                   )}
 
                   {m.role === 'assistant' && m.executionPlan && m.executionPlan.length > 0 && (
                     <div className="mt-3 border-t border-border pt-2 space-y-1">
-                      <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">SemIf Execution Plan:</span>
+                      <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">
+                        SemIf Execution Plan:
+                      </span>
                       <div className="space-y-0.5 font-mono text-[11px] text-muted-foreground">
                         {m.executionPlan.map((step, si) => (
                           <div key={si}>{step}</div>
@@ -266,13 +316,15 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
               </div>
             ))}
             {loading && (
-              <div className="flex items-center gap-3 text-sm text-foreground animate-pulse">
+              <div role="status" className="flex items-center gap-3 text-sm text-foreground animate-pulse">
                 <div className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-foreground border border-border shadow-xs">
-                  <Sparkles className="size-4 animate-spin text-foreground" />
+                  <Sparkles className="size-4 animate-spin text-foreground" aria-hidden="true" />
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-xs">SemIf Decision Engine is evaluating logits and querying live AWS infrastructure...</span>
-                  <span className="flex gap-1">
+                  <span className="text-xs">
+                    SemIf Decision Engine is evaluating logits and querying live AWS infrastructure...
+                  </span>
+                  <span className="flex gap-1" aria-hidden="true">
                     <span className="size-1 rounded-full bg-foreground animate-bounce [animation-delay:-0.3s]" />
                     <span className="size-1 rounded-full bg-foreground animate-bounce [animation-delay:-0.15s]" />
                     <span className="size-1 rounded-full bg-foreground animate-bounce" />
@@ -285,19 +337,26 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
 
           <div className="mt-4 flex gap-2 border-t border-border pt-4">
             <Input
+              aria-label="Ask Jew System Architect"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && sendMessage(input)}
+              onKeyDown={(e) => e.key === 'Enter' && !e.shiftKey && void sendMessage(input)}
               placeholder="Ask Jew System Architect: e.g. 'Compare m5.2xlarge with Graviton pricing'..."
               disabled={loading}
               className="border-border bg-background text-foreground placeholder:text-muted-foreground font-mono text-xs"
             />
             <Button
-              onClick={() => sendMessage(input)}
+              type="button"
+              aria-label="Send message"
+              onClick={() => void sendMessage(input)}
               disabled={loading || !input.trim()}
               className="bg-primary text-primary-foreground hover:bg-primary/90 font-semibold"
             >
-              {loading ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+              {loading ? (
+                <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+              ) : (
+                <Send className="size-4" aria-hidden="true" />
+              )}
             </Button>
           </div>
         </CardContent>

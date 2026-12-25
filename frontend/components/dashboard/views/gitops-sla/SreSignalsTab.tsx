@@ -53,8 +53,8 @@ export function SreSignalsTab({
                   variant="outline"
                   className={
                     sreSignals?.overall_health === 'HEALTHY'
-                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400 text-[10px]'
-                      : 'border-amber-500/30 bg-amber-500/10 text-amber-400 text-[10px]'
+                      ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 text-[10px]'
+                      : 'border-amber-500/30 bg-amber-500/10 text-amber-800 dark:text-amber-300 text-[10px]'
                   }
                 >
                   {sreSignals?.overall_health || 'HEALTHY'}
@@ -177,8 +177,8 @@ export function SreSignalsTab({
                 variant="outline"
                 className={`text-[10px] ${
                   (sreSignals?.errors?.rate_pct ?? 0.02) <= 0.1
-                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400'
-                    : 'border-red-500/30 bg-red-500/10 text-red-400'
+                    ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                    : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300'
                 }`}
               >
                 {(sreSignals?.errors?.rate_pct ?? 0.02) <= 0.1 ? 'Target Met' : 'Breach'}
@@ -337,25 +337,25 @@ export function SreSignalsTab({
           </div>
 
           {sreBudget?.deployment_freeze_recommended ? (
-            <div className="p-4 rounded-lg border border-red-500/30 bg-red-500/10 text-red-300 flex items-start gap-3">
-              <ShieldAlert className="size-5 shrink-0 text-red-400 mt-0.5" />
+            <div className="p-4 rounded-lg border border-red-500/30 bg-red-500/10 text-red-800 dark:text-red-300 flex items-start gap-3">
+              <ShieldAlert className="size-5 shrink-0 text-red-700 dark:text-red-400 mt-0.5" aria-hidden="true" />
               <div>
-                <div className="font-semibold text-sm text-red-200">
+                <div className="font-semibold text-sm text-red-900 dark:text-red-200">
                   🚨 AUTOMATED DEPLOYMENT FREEZE ENFORCED
                 </div>
-                <p className="text-xs text-red-300 mt-0.5">
+                <p className="text-xs text-red-800 dark:text-red-300 mt-0.5">
                   Google SRE guardrail triggered: The error budget burn rate has breached safety limits. All non-emergency production GitOps PR merges are locked until system stability and error budget replenish above safety thresholds.
                 </p>
               </div>
             </div>
           ) : (
-            <div className="p-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-300 flex items-start gap-3">
-              <ShieldCheck className="size-5 shrink-0 text-emerald-400 mt-0.5" />
+            <div className="p-4 rounded-lg border border-emerald-500/30 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 flex items-start gap-3">
+              <ShieldCheck className="size-5 shrink-0 text-emerald-700 dark:text-emerald-400 mt-0.5" aria-hidden="true" />
               <div>
-                <div className="font-semibold text-sm text-emerald-200">
+                <div className="font-semibold text-sm text-emerald-900 dark:text-emerald-200">
                   ✅ DEPLOYMENT FREEZE GUARDRAIL INACTIVE
                 </div>
-                <p className="text-xs text-emerald-300 mt-0.5">
+                <p className="text-xs text-emerald-800 dark:text-emerald-300 mt-0.5">
                   Error budget consumption is healthy and within Google SRE limits. Continuous GitOps autopilot and workload rightsizing PRs are actively authorized for production deployment.
                 </p>
               </div>
@@ -380,8 +380,8 @@ export function SreSignalsTab({
               variant="outline"
               className={
                 sreCanary?.decision === 'PROMOTE'
-                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400 font-semibold'
-                  : 'border-red-500/30 bg-red-500/10 text-red-400 font-semibold'
+                  ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-semibold'
+                  : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-300 font-semibold'
               }
             >
               DECISION: {sreCanary?.decision || 'PROMOTE'}
@@ -437,7 +437,7 @@ export function SreSignalsTab({
             </div>
             <div className="p-2.5 rounded border border-border bg-muted/20 text-center">
               <div className="text-[10px] text-muted-foreground">Cost Reduction</div>
-              <div className="font-semibold text-emerald-400 mt-0.5">
+              <div className="font-semibold text-emerald-700 dark:text-emerald-300 mt-0.5">
                 {sreCanary?.metrics?.cost_reduction_pct != null
                   ? `${sreCanary.metrics.cost_reduction_pct}%`
                   : '28.0%'}
@@ -453,7 +453,7 @@ export function SreSignalsTab({
               <div className="space-y-1">
                 {sreCanary.reasons.map((r, idx) => (
                   <div key={idx} className="flex items-center gap-2 text-xs text-foreground">
-                    <Check className="size-3.5 text-emerald-400 shrink-0" />
+                    <Check className="size-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
                     <span>{r}</span>
                   </div>
                 ))}

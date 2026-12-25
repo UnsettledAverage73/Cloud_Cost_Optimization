@@ -27,6 +27,7 @@ import { EmptyState } from '@/components/empty-state'
 import { SandboxSimulateModal } from '@/components/dashboard/modals/SandboxSimulateModal'
 import { SectionTitle, SectionStatusBadge } from '@/components/dashboard'
 import { useOptimisticToast } from '@/components/ui/optimistic-toast'
+import { createApiClient } from '@/lib/api-client'
 import { formatCurrency } from '@/lib/formatters'
 import type { Currency, OptimizationRecommendation } from '@/types/dashboard'
 
@@ -49,6 +50,7 @@ export function OptimizationView({
   apiUrl,
 }: OptimizationViewProps) {
   const { toast } = useOptimisticToast()
+  const client = useMemo(() => createApiClient(apiUrl), [apiUrl])
   const [optFilter, setOptFilter] = useState<'all' | 'pending' | 'applied'>('all')
   const [broadcastOpen, setBroadcastOpen] = useState(false)
   const [broadcasting, setBroadcasting] = useState(false)
@@ -104,24 +106,15 @@ export function OptimizationView({
     })
 
     try {
-      const res = await fetch(apiUrl('/api/optimizations/apply'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ id, action: isApplied ? 'revert' : 'apply' }),
-      })
-      if (!res.ok) {
-        setApplied(prevApplied)
-        toast({
-          title: 'Optimization Sync Failed',
-          description: `Backend was unable to ${isApplied ? 'revert' : 'apply'} ${id}. Rolled back changes.`,
-          type: 'error',
-        })
-      }
-    } catch {
+      await client.post('/api/optimizations/apply', { id, action: isApplied ? 'revert' : 'apply' })
+    } catch (err) {
       setApplied(prevApplied)
       toast({
-        title: 'Connection Error',
-        description: 'Failed to communicate with optimization endpoint. Rolled back.',
+        title: 'Optimization Sync Failed',
+        description:
+          err instanceof Error
+            ? err.message
+            : `Backend was unable to ${isApplied ? 'revert' : 'apply'} ${id}. Rolled back changes.`,
         type: 'error',
       })
     }
@@ -142,11 +135,7 @@ export function OptimizationView({
     try {
       await Promise.all(
         pendingItems.map((i: any) =>
-          fetch(apiUrl('/api/optimizations/apply'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: i.id, action: 'apply' }),
-          })
+          client.post('/api/optimizations/apply', { id: i.id, action: 'apply' })
         )
       )
     } catch {
@@ -170,11 +159,7 @@ export function OptimizationView({
     try {
       await Promise.all(
         appliedItems.map((i: any) =>
-          fetch(apiUrl('/api/optimizations/apply'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ id: i.id, action: 'revert' }),
-          })
+          client.post('/api/optimizations/apply', { id: i.id, action: 'revert' })
         )
       )
     } catch {
@@ -187,23 +172,17 @@ export function OptimizationView({
     setGitopsLoading(true)
     setGitopsPackage(null)
     try {
-      const res = await fetch(apiUrl('/api/v2/gitops/batch-pr'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          findings: items.map((i: any) => ({
-            resource_id: i.resource_id || i.id,
-            action: i.type?.toLowerCase().includes('storage') ? 'gp3_upgrade' : 'downsize',
-            monthly_savings: Number(i.savings ?? 0),
-            resource_type: i.type?.toLowerCase().includes('storage') ? 'ebs' : 'ec2',
-          })),
-          environment: 'production',
-          repo_name: 'infrastructure/aws-workloads',
-        }),
+      const data = await client.post('/api/v2/gitops/batch-pr', {
+        findings: items.map((i: any) => ({
+          resource_id: i.resource_id || i.id,
+          action: i.type?.toLowerCase().includes('storage') ? 'gp3_upgrade' : 'downsize',
+          monthly_savings: Number(i.savings ?? 0),
+          resource_type: i.type?.toLowerCase().includes('storage') ? 'ebs' : 'ec2',
+        })),
+        environment: 'production',
+        repo_name: 'infrastructure/aws-workloads',
       })
-      if (res.ok) {
-        setGitopsPackage(await res.json())
-      }
+      setGitopsPackage(data)
     } catch (e) {
       console.error('GitOps batch PR failed:', e)
     } finally {
@@ -216,20 +195,14 @@ export function OptimizationView({
     setGitopsLoading(true)
     setGitopsPackage(null)
     try {
-      const res = await fetch(apiUrl('/api/v2/gitops/pr'), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          resource_id: item.resource_id || item.id,
-          action: item.type?.toLowerCase().includes('storage') ? 'gp3_upgrade' : 'downsize',
-          monthly_savings: Number(item.savings ?? 0),
-          environment: 'production',
-          repo_name: 'infrastructure/aws-workloads',
-        }),
+      const data = await client.post('/api/v2/gitops/pr', {
+        resource_id: item.resource_id || item.id,
+        action: item.type?.toLowerCase().includes('storage') ? 'gp3_upgrade' : 'downsize',
+        monthly_savings: Number(item.savings ?? 0),
+        environment: 'production',
+        repo_name: 'infrastructure/aws-workloads',
       })
-      if (res.ok) {
-        setGitopsPackage(await res.json())
-      }
+      setGitopsPackage(data)
     } catch (e) {
       console.error('Single GitOps PR failed:', e)
     } finally {
@@ -552,7 +525,7 @@ export function OptimizationView({
                       {gitopsCopied ? 'Copied' : 'Copy Diff'}
                     </Button>
                   </div>
-                  <pre className="max-h-72 overflow-auto rounded-xl border border-border bg-slate-950 p-3.5 font-mono text-xs text-emerald-400 shadow-inner">
+                  <pre className="max-h-72 overflow-auto rounded-xl border border-border bg-zinc-950 p-3.5 font-mono text-xs text-zinc-100 shadow-inner">
                     {gitopsPackage.diff || '# No HCL diff required'}
                   </pre>
                 </div>
@@ -640,13 +613,12 @@ export function OptimizationView({
                 setBroadcastResult(null)
                 try {
                   const ep = broadcastTarget === 'slack' ? '/api/v2/notifications/slack/batch' : '/api/v2/notifications/teams/batch'
-                  const res = await fetch(apiUrl(ep), {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ currency, rate: 84.0, channel: 'all-average' }),
+                  const data = await client.post<{ dispatched?: boolean }>(ep, {
+                    currency,
+                    rate: 84.0,
+                    channel: 'all-average',
                   })
-                  const data = await res.json()
-                  if (data.dispatched) {
+                  if (data?.dispatched) {
                     setBroadcastResult(`✅ Broadcast delivered successfully to ${broadcastTarget === 'slack' ? 'Slack #all-average' : 'Microsoft Teams'}! Check your channel.`)
                   } else {
                     setBroadcastResult(`⚠️ Broadcast generated, but delivery failed. Please verify Slack credentials in Settings.`)

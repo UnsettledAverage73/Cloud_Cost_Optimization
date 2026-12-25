@@ -201,7 +201,7 @@ export function GitOpsSlaView({
           if (v === 'watchdog' || v === 'audit' || v === 'sre') setActiveTab(v)
         }}
       >
-        <TabsList className="mb-4 bg-white/5 w-full sm:w-auto overflow-x-auto justify-start max-w-full">
+        <TabsList className="mb-4 bg-muted w-full sm:w-auto overflow-x-auto justify-start max-w-full">
           <TabsTrigger value="watchdog" className="flex items-center gap-1.5 text-xs whitespace-nowrap">
             <Activity className="size-3.5" />
             <span className="hidden sm:inline">60-Minute SLA Watchdog Tracker</span>
