@@ -82,14 +82,32 @@ function normalizeAlertKind(raw: string): AlertKind {
   return 'note'
 }
 
+function isTableSeparatorLine(line: string): boolean {
+  const trimmed = line.trim()
+  if (!trimmed.includes('|') || !trimmed.includes('-')) return false
+  const cells = trimmed.replace(/^\|/, '').replace(/\|$/, '').split('|')
+  return cells.length > 0 && cells.every((c) => /^:?-+:?$/.test(c.trim()))
+}
+
+function splitTableRow(line: string): string[] {
+  return line
+    .trim()
+    .replace(/^\|/, '')
+    .replace(/\|$/, '')
+    .split('|')
+    .map((cell) => cell.trim())
+}
+
 export function RichChatRenderer({ content }: RichChatRendererProps) {
   if (!content) return null
 
   const blocks: Array<{
-    type: 'text' | 'code' | 'mermaid' | 'alert'
+    type: 'text' | 'code' | 'mermaid' | 'alert' | 'table'
     language?: string
     alertType?: AlertKind
     content: string
+    headers?: string[]
+    rows?: string[][]
   }> = []
 
   const lines = content.split('\n')
@@ -166,6 +184,25 @@ export function RichChatRenderer({ content }: RichChatRendererProps) {
       flushAlert()
     }
 
+    // Detect GFM Markdown table: header line with '|' followed by separator line '|:---|:---|'
+    if (
+      trimmed.includes('|') &&
+      i + 1 < lines.length &&
+      isTableSeparatorLine(lines[i + 1])
+    ) {
+      flushText()
+      const headers = splitTableRow(line)
+      const rows: string[][] = []
+      i += 2 // skip separator line
+      while (i < lines.length && lines[i].trim().includes('|') && lines[i].trim() !== '') {
+        rows.push(splitTableRow(lines[i]))
+        i += 1
+      }
+      i -= 1 // loop will increment
+      blocks.push({ type: 'table', content: '', headers, rows })
+      continue
+    }
+
     currentText.push(line)
   }
 
@@ -190,6 +227,44 @@ export function RichChatRenderer({ content }: RichChatRendererProps) {
 
         if (block.type === 'code') {
           return <CodeBlock key={bIdx} code={block.content} language={block.language} />
+        }
+
+        if (block.type === 'table' && block.headers) {
+          return (
+            <div
+              key={bIdx}
+              className="my-3 w-full overflow-x-auto rounded-xl border border-border bg-card shadow-xs"
+            >
+              <table className="w-full border-collapse text-left text-xs">
+                <thead className="bg-muted/60 border-b border-border">
+                  <tr>
+                    {block.headers.map((h, hIdx) => (
+                      <th
+                        key={hIdx}
+                        className="whitespace-nowrap px-3 py-2.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
+                      >
+                        {formatInline(h)}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border/70">
+                  {(block.rows || []).map((row, rIdx) => (
+                    <tr key={rIdx} className="transition-colors hover:bg-muted/30">
+                      {block.headers!.map((_, cIdx) => (
+                        <td
+                          key={cIdx}
+                          className="whitespace-nowrap px-3 py-2.5 text-foreground tabular-nums"
+                        >
+                          {formatInline(row[cIdx] ?? '—')}
+                        </td>
+                      ))}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )
         }
 
         if (block.type === 'alert') {

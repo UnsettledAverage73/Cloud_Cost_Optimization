@@ -304,7 +304,7 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
                   {m.role === 'assistant' && m.executionPlan && m.executionPlan.length > 0 && (
                     <div className="mt-3 border-t border-border pt-2 space-y-1">
                       <span className="text-[10px] text-muted-foreground uppercase tracking-wider font-semibold">
-                        SemIf Execution Plan:
+                        Tools Executed:
                       </span>
                       <div className="space-y-0.5 font-mono text-[11px] text-muted-foreground">
                         {m.executionPlan.map((step, si) => (
