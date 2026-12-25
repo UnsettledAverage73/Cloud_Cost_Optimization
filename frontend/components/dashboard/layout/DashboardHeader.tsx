@@ -65,13 +65,13 @@ export const DashboardHeader = memo(function DashboardHeader({
   const effectiveLight = mounted ? light : true
 
   return (
-    <header className="sticky top-0 z-20 flex h-16 items-center justify-between border-b border-border bg-card/95 px-3 sm:px-4 md:px-6 backdrop-blur-md transition-colors">
+    <header className="sticky top-0 z-20 flex h-16 w-full min-w-0 items-center justify-between gap-2 border-b border-border bg-card/95 px-3 sm:px-4 md:px-6 backdrop-blur-md transition-colors">
       {/* Left: Mobile Nav Button + Desktop Collapse + View Title */}
-      <div className="flex items-center gap-2 sm:gap-3">
+      <div className="flex shrink-0 items-center gap-2">
         <Button
           variant="ghost"
           size="icon"
-          className="lg:hidden size-8 sm:size-9"
+          className="lg:hidden size-9 shrink-0"
           onClick={() => setMobileNavOpen(true)}
           aria-label="Open mobile navigation"
         >
@@ -81,39 +81,50 @@ export const DashboardHeader = memo(function DashboardHeader({
         <Button
           variant="ghost"
           size="icon"
-          className="hidden lg:flex size-8 sm:size-9 text-muted-foreground hover:text-foreground"
+          className="hidden lg:flex size-9 shrink-0 text-muted-foreground hover:text-foreground"
           onClick={() => setCollapsed(!collapsed)}
           aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
         >
           <PanelLeft className="size-4" />
         </Button>
 
-        <div className="flex items-center gap-2">
-          <span className="text-sm sm:text-base font-bold text-foreground tracking-tight">
+        <div className="flex items-center gap-2 min-w-0">
+          <span className="whitespace-nowrap text-sm sm:text-base font-bold text-foreground tracking-tight">
             {currentNavItem?.label || 'Dashboard'}
           </span>
         </div>
       </div>
 
       {/* Middle: Command Palette Quick Search Button */}
-      <div className="flex-1 max-w-xs md:max-w-sm mx-2 sm:mx-4 hidden sm:block">
+      <div className="hidden md:flex min-w-0 flex-1 max-w-[240px] lg:max-w-[260px] mx-1">
         <button
           type="button"
           onClick={onOpenCommandPalette}
-          className="flex w-full items-center justify-between rounded-lg border border-border bg-muted/40 hover:bg-muted/70 px-3 py-1.5 text-xs text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          className="flex h-9 w-full min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 hover:bg-muted/70 px-3 text-xs text-muted-foreground transition hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <div className="flex items-center gap-2">
-            <Search className="size-3.5 text-sky-600 dark:text-sky-400" />
-            <span className="truncate">Search views, instances, actions...</span>
+          <div className="flex min-w-0 items-center gap-2">
+            <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="truncate">Search instances, actions...</span>
           </div>
-          <kbd className="pointer-events-none hidden md:inline-flex h-5 select-none items-center gap-0.5 rounded border border-border bg-background px-1.5 font-mono text-[10px] font-medium text-muted-foreground">
+          <kbd className="pointer-events-none hidden xl:inline-flex h-5 shrink-0 select-none items-center gap-0.5 rounded border border-border bg-background px-1.5 font-mono text-[10px] font-medium text-muted-foreground">
             <span className="text-xs">⌘</span>K
           </kbd>
         </button>
       </div>
 
       {/* Right Controls */}
-      <div className="flex items-center gap-1.5 sm:gap-2">
+      <div className="flex min-w-0 shrink-0 items-center gap-1.5">
+        {/* Compact search button on small/tablet viewports */}
+        <Button
+          variant="ghost"
+          size="icon"
+          className="md:hidden size-9 shrink-0"
+          onClick={onOpenCommandPalette}
+          aria-label="Open search and command palette"
+        >
+          <Search className="size-4" />
+        </Button>
+
         {/* Connected Account Switcher */}
         {isConnected && (
             <Select
@@ -136,7 +147,7 @@ export const DashboardHeader = memo(function DashboardHeader({
             >
               <SelectTrigger
                 aria-label="Switch connected cloud account"
-                className="h-8 sm:h-9 max-w-[130px] sm:max-w-[200px] border-border bg-card text-xs font-medium"
+                className="h-9 max-w-[140px] xl:max-w-[185px] shrink-0 border-border bg-card text-xs font-medium whitespace-nowrap"
               >
                 <span className="truncate flex items-center gap-1.5">
                   <span className="size-2 rounded-full bg-emerald-500 shrink-0" aria-hidden="true" />
@@ -175,7 +186,7 @@ export const DashboardHeader = memo(function DashboardHeader({
               const next = (val as CloudProvider) || 'all'
               setProvider(next)
               toast({
-                title: `Provider: ${next.toUpperCase()}`,
+                title: `Provider: ${next === 'all' ? 'ALL' : next.toUpperCase()}`,
                 description:
                   next === 'all'
                     ? 'Displaying resources across all active cloud accounts.'
@@ -186,12 +197,14 @@ export const DashboardHeader = memo(function DashboardHeader({
           >
             <SelectTrigger
               aria-label="Filter by cloud provider"
-              className="hidden h-9 w-28 border-border bg-card text-xs font-medium sm:flex"
+              className="hidden h-9 w-[108px] shrink-0 whitespace-nowrap border-border bg-card text-xs font-medium sm:flex"
             >
-              <SelectValue />
+              <span className="truncate">
+                {provider === 'all' ? 'All Clouds' : provider.toUpperCase()}
+              </span>
             </SelectTrigger>
             <SelectContent>
-              <SelectItem value="all">All providers</SelectItem>
+              <SelectItem value="all">All Clouds</SelectItem>
               <SelectItem value="aws">AWS</SelectItem>
               <SelectItem value="gcp">GCP</SelectItem>
               <SelectItem value="azure">Azure</SelectItem>
@@ -216,7 +229,7 @@ export const DashboardHeader = memo(function DashboardHeader({
           >
             <SelectTrigger
               aria-label="Display currency"
-              className="hidden h-9 w-28 border-border bg-card text-xs font-medium sm:flex"
+              className="hidden h-9 w-[76px] shrink-0 whitespace-nowrap border-border bg-card text-xs font-medium sm:flex"
             >
               <SelectValue />
             </SelectTrigger>
@@ -250,7 +263,7 @@ export const DashboardHeader = memo(function DashboardHeader({
           <div
             role="status"
             aria-live="polite"
-            className={`hidden xl:flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[10px] font-mono font-medium ${
+            className={`hidden xl:inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-mono font-medium ${
               realtimeConnected
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
                 : 'border-amber-500/30 bg-amber-500/10 text-amber-700 dark:text-amber-300'
@@ -262,7 +275,7 @@ export const DashboardHeader = memo(function DashboardHeader({
             }
           >
             <span
-              className={`size-1.5 rounded-full ${realtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`}
+              className={`size-1.5 shrink-0 rounded-full ${realtimeConnected ? 'bg-emerald-500 animate-pulse' : 'bg-amber-500'}`}
               aria-hidden="true"
             />
             <span>{realtimeConnected ? 'TCP Live' : 'Polling'}</span>
@@ -285,18 +298,18 @@ export const DashboardHeader = memo(function DashboardHeader({
             })
           }}
           aria-label={effectiveAutoRefresh ? 'Auto-refresh is active. Click to pause.' : 'Auto-refresh is paused. Click to enable.'}
-          className={`h-8 px-2 text-xs font-medium border transition-all ${
+          className={`h-9 shrink-0 whitespace-nowrap px-2.5 text-xs font-medium border transition-all ${
             effectiveAutoRefresh
               ? 'bg-primary text-primary-foreground border-primary'
               : 'border-border text-muted-foreground hover:bg-muted hover:text-foreground'
           }`}
         >
           <span
-            className={`mr-1.5 size-1.5 rounded-full ${effectiveAutoRefresh ? 'bg-background' : 'bg-muted-foreground'}`}
+            className={`mr-1.5 size-1.5 shrink-0 rounded-full ${effectiveAutoRefresh ? 'bg-background' : 'bg-muted-foreground'}`}
             aria-hidden="true"
           />
-          <span className="hidden lg:inline">{effectiveAutoRefresh ? 'Auto-sync ON' : 'Auto-sync OFF'}</span>
-          <span className="lg:hidden">{effectiveAutoRefresh ? 'Auto' : 'Manual'}</span>
+          <span className="hidden 2xl:inline">{effectiveAutoRefresh ? 'Auto-sync ON' : 'Auto-sync OFF'}</span>
+          <span className="2xl:hidden">{effectiveAutoRefresh ? 'Auto ON' : 'Manual'}</span>
         </Button>
 
         {/* Manual Refresh */}
@@ -312,7 +325,7 @@ export const DashboardHeader = memo(function DashboardHeader({
             })
           }}
           aria-label="Refresh telemetry data"
-          className="size-8 sm:size-9"
+          className="size-9 shrink-0"
         >
           <RefreshCw className={`size-4 ${syncing ? 'animate-spin text-foreground' : ''}`} />
         </Button>
@@ -330,7 +343,7 @@ export const DashboardHeader = memo(function DashboardHeader({
             })
           }}
           aria-label={effectiveLight ? 'Switch to dark theme' : 'Switch to light theme'}
-          className="size-8 sm:size-9"
+          className="size-9 shrink-0"
         >
           {effectiveLight ? <Moon className="size-4" /> : <Sun className="size-4" />}
         </Button>
@@ -340,23 +353,24 @@ export const DashboardHeader = memo(function DashboardHeader({
           variant="outline"
           size="sm"
           onClick={onOpenCliInstall}
-          className="h-8 sm:h-9 border-border bg-card hover:bg-muted text-foreground px-2.5 sm:px-3 text-xs sm:text-sm font-medium"
+          className="h-9 shrink-0 whitespace-nowrap border-border bg-card hover:bg-muted text-foreground px-2.5 text-xs font-medium"
           aria-label="Open CLI Installation instructions"
         >
           <Terminal className="size-4 shrink-0 text-foreground" />
-          <span className="hidden sm:inline ml-1.5">CLI Tool</span>
+          <span className="hidden 2xl:inline ml-1.5">CLI Tool</span>
+          <span className="hidden sm:inline 2xl:hidden ml-1.5">CLI</span>
         </Button>
 
         {/* Connect Account Primary CTA */}
           <Button
             size="sm"
             onClick={onOpenConnect}
-            className="h-8 sm:h-9 bg-primary text-primary-foreground hover:bg-primary/90 px-2.5 sm:px-3 text-xs sm:text-sm font-medium transition-all"
+            className="h-9 shrink-0 whitespace-nowrap bg-primary text-primary-foreground hover:bg-primary/90 px-3 text-xs font-medium transition-all"
             aria-label="Connect a cloud account"
           >
             <Plus className="size-4 shrink-0" />
-            <span className="hidden sm:inline ml-1">Connect Account</span>
-            <span className="sm:hidden ml-1">Connect</span>
+            <span className="hidden 2xl:inline ml-1.5">Connect Account</span>
+            <span className="hidden sm:inline 2xl:hidden ml-1">Connect</span>
           </Button>
       </div>
     </header>

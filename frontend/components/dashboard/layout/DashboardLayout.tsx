@@ -47,14 +47,14 @@ export const DashboardLayout = memo(function DashboardLayout({
         <MobileNavSheet />
 
         {/* Main Content Area */}
-        <div className={`flex flex-col transition-all duration-200 ${collapsed ? 'lg:pl-20' : 'lg:pl-64'}`}>
+        <div className={`flex min-w-0 flex-col transition-all duration-200 ${collapsed ? 'lg:pl-20' : 'lg:pl-64'}`}>
           <DashboardHeader
             onOpenCommandPalette={onOpenCommandPalette}
             onOpenCliInstall={onOpenCliInstall}
             onOpenConnect={onOpenConnect}
             onSwitchAccount={onSwitchAccount}
           />
-          <main id="main-content" tabIndex={-1} className="flex-1 p-3 sm:p-4 md:p-6 lg:p-8 max-w-full focus:outline-none">
+          <main id="main-content" tabIndex={-1} className="min-w-0 flex-1 p-3 sm:p-4 md:p-6 lg:p-8 max-w-full overflow-x-hidden focus:outline-none">
             {children}
           </main>
         </div>
