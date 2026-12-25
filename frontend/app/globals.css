@@ -242,3 +242,100 @@ html, body {
   outline-offset: 2px;
 }
 
+/* ==========================================================================
+   TERRA-INSPIRED LANDING PAGE ANIMATIONS (Pure CSS, Zero Extra Deps)
+   ========================================================================== */
+@keyframes landing-blur-reveal {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+    filter: blur(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+.landing-stagger-reveal {
+  animation: landing-blur-reveal 0.85s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  opacity: 0;
+}
+
+@keyframes landing-char-in {
+  from {
+    opacity: 0;
+    transform: translateY(18px);
+    filter: blur(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+    filter: blur(0);
+  }
+}
+
+.landing-char-reveal {
+  display: inline-block;
+  animation: landing-char-in 0.45s cubic-bezier(0.21, 0.47, 0.32, 0.98) forwards;
+  opacity: 0;
+}
+
+.landing-animate-on-scroll {
+  opacity: 0;
+  transform: translateY(18px);
+  transition: opacity 0.8s cubic-bezier(0.16, 1, 0.3, 1), transform 0.8s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.landing-animate-on-scroll.animate-in {
+  opacity: 1;
+  transform: translateY(0);
+}
+
+@keyframes landing-progress {
+  from {
+    width: 0%;
+  }
+  to {
+    width: 100%;
+  }
+}
+
+.landing-progress-bar {
+  animation: landing-progress 6s linear forwards;
+}
+
+@keyframes landing-marquee {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+.landing-marquee {
+  display: flex;
+  overflow: hidden;
+  user-select: none;
+}
+
+.landing-marquee-track {
+  display: flex;
+  animation: landing-marquee 32s linear infinite;
+  will-change: transform;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .landing-marquee-track,
+  .landing-progress-bar,
+  .landing-stagger-reveal,
+  .landing-char-reveal {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+    filter: none !important;
+  }
+}
+
