@@ -13,25 +13,28 @@ export const MetricCard = memo(function MetricCard({
   trend,
 }: MetricCardProps) {
   return (
-    <Card className="group relative overflow-hidden rounded-xl border border-border bg-card transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] hover:border-foreground/40 hover:-translate-y-0.5 hover:shadow-lg">
-      <CardContent className="p-4 sm:p-5">
-        <div className="flex items-start justify-between">
-          <div className="flex size-9 sm:size-10 items-center justify-center rounded-lg bg-secondary text-foreground border border-border shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105">
-            <Icon className="size-4 sm:size-5" />
+    <Card className="group relative overflow-hidden rounded-2xl border border-border/80 bg-card shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] hover:border-foreground/30 hover:-translate-y-0.5 hover:shadow-[0_10px_28px_-12px_rgba(0,0,0,0.18)]">
+      <CardContent className="p-5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex size-9 items-center justify-center rounded-xl bg-muted/70 text-foreground border border-border/70 shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] group-hover:scale-105">
+            <Icon className="size-4" aria-hidden="true" />
           </div>
-          <div className="flex items-center gap-1.5">
-            {trend && (
-              <span className="flex items-center gap-1 rounded-full border border-border bg-secondary px-2 py-0.5 text-[11px] sm:text-xs font-semibold text-foreground">
-                <ArrowUpRight className="size-3" />{trend}
-              </span>
-            )}
-          </div>
+          {trend && (
+            <span className="inline-flex items-center gap-1 rounded-full border border-border/80 bg-muted/50 px-2.5 py-0.5 text-[11px] font-medium text-foreground tabular-nums">
+              <ArrowUpRight className="size-3 shrink-0" aria-hidden="true" />
+              {trend}
+            </span>
+          )}
         </div>
-        <div className="mt-4 sm:mt-5 text-xs font-medium tracking-wider uppercase text-muted-foreground flex items-center justify-between">
-          <span>{label}</span>
+        <div className="mt-5 text-[11px] font-medium tracking-[0.12em] uppercase text-muted-foreground">
+          {label}
         </div>
-        <div className="mt-1 text-xl sm:text-2xl font-bold tracking-tight text-foreground truncate font-mono">{value}</div>
-        <div className="mt-1 text-xs text-muted-foreground truncate">{detail}</div>
+        <div className="mt-1.5 text-2xl sm:text-[28px] leading-none font-semibold tracking-tight text-foreground truncate tabular-nums">
+          {value}
+        </div>
+        <div className="mt-2 text-xs text-muted-foreground truncate leading-relaxed">
+          {detail}
+        </div>
       </CardContent>
     </Card>
   )
