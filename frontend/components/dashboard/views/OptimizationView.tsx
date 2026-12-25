@@ -258,14 +258,17 @@ export function OptimizationView({
         }
       />
 
-      {/* 5-Step Optimization Pipeline, Reality Check & 12-Technique Catalog */}
+      {/* Guided 5-Step Optimization Wizard (FDE No-Jargon Flow) */}
       <OptimizationPipelinePanel
+        items={items}
+        appliedIds={applied}
         recommendationsCount={items.length}
         appliedCount={appliedItems.length}
         accessMode={accessMode}
-        onTriggerSandbox={
-          pendingItems.length > 0 ? () => setSandboxTarget(pendingItems[0]) : undefined
-        }
+        currency={currency}
+        apiUrl={apiUrl}
+        onTriggerSandbox={(item) => setSandboxTarget(item)}
+        onApplyRecommendation={toggleOptimization}
       />
 
       {/* FinOps Metrics & Lifecycle Counter Banner */}
