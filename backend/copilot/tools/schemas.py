@@ -75,6 +75,13 @@ class VectorKnowledgeInput(BaseModel):
     limit: int = Field(default=3, description="Number of policy documents to retrieve.")
 
 
+class LiveInventoryInstancesInput(BaseModel):
+    instance_id: Optional[str] = Field(None, description="Specific EC2 instance ID (e.g., 'i-03a953bd0c2373f38') or name filter.")
+    state: Optional[str] = Field(None, description="Optional state filter: 'running', 'stopped', or 'all'.")
+    include_telemetry: bool = Field(default=True, description="Whether to compute real-time CloudWatch P95/P99 CPU & rightsizing metrics.")
+    force_live_refresh: bool = Field(default=True, description="Whether to refresh live AWS inventory before answering.")
+
+
 # =============================================================================
 # 2. FUNCTION-CALLING TOOL DEFINITIONS FOR LLM
 # =============================================================================
@@ -84,7 +91,7 @@ TOOL_DEFINITIONS = [
         "type": "function",
         "function": {
             "name": "pricing_rag",
-            "description": "Look up AWS compute or storage pricing, hourly/monthly on-demand rates, Spot, Savings Plans, and Graviton migration recommendations.",
+            "description": "Look up AWS catalog rate cards (On-Demand, Spot, 1-Yr Savings Plan) and Graviton ARM64 migration ROI for a specific EC2 instance type or EBS storage class (not live fleet inventory).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -203,6 +210,22 @@ TOOL_DEFINITIONS = [
                     "limit": {"type": "integer", "description": "Max documents to retrieve."}
                 },
                 "required": ["query"]
+            }
+        }
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "live_inventory_instances",
+            "description": "Collect real-time EC2 instances, states (running/stopped), CloudWatch CPU avg/P95/P99, EBS volumes, security groups, monthly run-rates, and rightsizing targets directly from the active AWS session.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "instance_id": {"type": "string", "description": "Optional EC2 instance ID or Name tag filter."},
+                    "state": {"type": "string", "enum": ["running", "stopped", "all"], "description": "Filter by instance state."},
+                    "include_telemetry": {"type": "boolean", "description": "Include CloudWatch P95/P99 utilization analysis."},
+                    "force_live_refresh": {"type": "boolean", "description": "Trigger fresh live AWS collection before returning."}
+                }
             }
         }
     }

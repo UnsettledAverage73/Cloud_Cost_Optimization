@@ -46,12 +46,12 @@ interface CopilotViewProps {
 }
 
 const SUGGESTION_CHIPS = [
-  'Compare m5.2xlarge with Graviton pricing',
-  'Why did our compute cost spike on Friday?',
+  'Show all my EC2 instances with CPU utilization, state, and rightsizing plan',
+  'Which instances are idle or stopped right now and how much can we save?',
+  'Compare m5.2xlarge with Graviton pricing in us-east-1',
+  'Why did our compute cost spike this week? Check CloudTrail.',
   'Generate a terraform pull request to downsize idle compute',
-  'Inspect CloudWatch P95 telemetry series',
-  'Check SLA safety guardrail before modifying nodes',
-  'List unattached EBS volumes and exposed security groups',
+  'Analyze Kubernetes pod efficiency and OpenCost rightsizing',
 ] as const
 
 export function CopilotView({ apiUrl }: CopilotViewProps) {
@@ -62,9 +62,9 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: 'assistant',
-      text: "👋 Welcome to **Jew System Architect**, the autonomous One-Model Cloud Architect agent.\n\nPowered by **SemIf (OpenJev open-source)** for sub-millisecond System-1 tool decision-making and instrumented with **LangSmith** tracing.\n\nI continuously perceive and optimize:\n- ⚡ **Live AWS CloudWatch Telemetry** (P95/P99 CPU, Memory, IOPS series)\n- 🛡️ **CloudTrail Spike Forensics** (Principal actors, CI/CD pipeline attribution)\n- 💰 **Real-Time AWS Pricing Rate Cards** (Graviton ARM64 rightsizing ROI)\n- 🛠️ **Automated OpenTofu / Terraform PRs** (Zero-downtime safe IaC remediation)\n- ⏱️ **SLA Safety Watchdog** (60-minute automated rollback guardrails)\n\nAsk me anything or select a prompt below!",
-      model: 'SemIf Decision Engine',
-      decisionProvider: 'SemIf (OpenJev open-source)',
+      text: "👋 Welcome to **CloudPulse FinOps Copilot**.\n\nI collect real-time AWS inventory, CloudWatch CPU/P95/P99 telemetry, CloudTrail forensics, Kubernetes OpenCost allocations, FOCUS lakehouse spend, and AWS rate cards—and route each query to the optimal tool and model tier.\n\nAsk about any instance, cost spike, rightsizing plan, or Terraform PR below!",
+      model: 'Multi-Tool FinOps Agent',
+      decisionProvider: 'Workload-Aware Router',
     },
   ])
   const [input, setInput] = useState('')
@@ -106,9 +106,10 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
     setLoading(true)
 
     try {
-      const data = await client.post<ArchitectChatResponse>(
-        '/api/v2/architect/chat',
-        { message: text, query: text, history: [] },
+      const compactHistory = messages.slice(-6).map((m) => ({ role: m.role, content: m.text.slice(0, 500) }))
+      const data = await client.post<ArchitectChatResponse & { model?: string; tools_called?: string[]; model_tier?: string }>(
+        '/api/v2/copilot/chat',
+        { message: text, query: text, history: compactHistory },
         { signal: controller.signal }
       )
       if (controller.signal.aborted) return
@@ -116,13 +117,13 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
         ...prev,
         {
           role: 'assistant',
-          text: data.answer || 'No response received from Architect.',
-          model: data.provider || 'SemIf',
+          text: data.answer || 'No response received from Copilot.',
+          model: data.model || data.provider || 'FinOps Copilot',
           tool: data.tool_called,
           confidence: data.confidence,
-          decisionProvider: data.provider,
+          decisionProvider: data.model_tier ? `${data.provider || 'copilot'} (${data.model_tier})` : data.provider,
           latencyMs: data.latency_ms,
-          executionPlan: data.execution_plan || [],
+          executionPlan: data.tools_called || data.execution_plan || [],
         },
       ])
     } catch (err) {
@@ -147,9 +148,9 @@ export function CopilotView({ apiUrl }: CopilotViewProps) {
   return (
     <>
       <SectionTitle
-        eyebrow="One-Model AI Architect Console"
-        title="Jew System Architect"
-        description="Autonomous cloud system architect driven by SemIf (OpenJev) System-1 decision routing and LangSmith observability."
+        eyebrow="Optimized Multi-Tool AI Agent"
+        title="CloudPulse FinOps Copilot"
+        description="Real-time AWS telemetry collection, multi-tool orchestration, conversation memory, and workload-aware model routing."
         action={
           <div className="flex items-center gap-2">
             <div className="flex items-center gap-2 rounded-full border border-border bg-card px-3 py-1 text-xs text-foreground shadow-xs">

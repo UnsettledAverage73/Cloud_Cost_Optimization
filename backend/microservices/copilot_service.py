@@ -21,6 +21,7 @@ for p in [str(_backend_dir), str(_repo_dir)]:
 try:
     from microservices.shared_state import _db, finops_agent
     from copilot.agent import FinOpsAutonomousCopilot
+    from copilot.optimizer import agent_trace_recorder, evaluate_agent_suite
     from copilot.tools.pricing_rag_tool import lookup_aws_pricing
     from services.finops_rag import finops_rag_pipeline
     from services.vector_store import vector_knowledge_store
@@ -34,6 +35,7 @@ try:
 except ImportError:
     from backend.microservices.shared_state import _db, finops_agent
     from backend.copilot.agent import FinOpsAutonomousCopilot
+    from backend.copilot.optimizer import agent_trace_recorder, evaluate_agent_suite
     from backend.copilot.tools.pricing_rag_tool import lookup_aws_pricing
     from backend.services.finops_rag import finops_rag_pipeline
     from backend.services.vector_store import vector_knowledge_store
@@ -103,6 +105,21 @@ async def copilot_chat(payload: dict):
             except Exception:
                 pass
         raise e
+
+
+@router.get("/api/v2/copilot/traces")
+async def get_copilot_traces(limit: int = 50):
+    """Returns production agent traces and optimization metrics."""
+    return {
+        "summary": agent_trace_recorder.summary(),
+        "traces": agent_trace_recorder.list_traces(limit=limit),
+    }
+
+
+@router.get("/api/v2/copilot/evals")
+async def run_copilot_evals():
+    """Runs the multi-objective agent evaluation suite and returns failure clusters & scores."""
+    return evaluate_agent_suite(lambda prompt: copilot_agent.chat(prompt))
 
 
 @router.post("/api/v2/architect/chat")
