@@ -330,33 +330,39 @@ export function CloudPulseLanding() {
           isLoaded ? 'scale-100 opacity-100' : 'scale-[1.03] opacity-0'
         }`}
       >
-        {/* Full-bleed Parallax Hero Landscape */}
+        {/* Full-bleed Parallax Hero Landscape — crisp contrast & clarity */}
         <div
           aria-hidden="true"
           className="absolute inset-0 pointer-events-none bg-cover bg-center"
           style={{
             backgroundImage: "url('/hero-landscape.jpg')",
-            transform: `translateY(${scrollY * 0.28}px) scale(1.06)`,
+            filter: 'contrast(1.12) saturate(1.16) brightness(1.06)',
+            transform: `translateY(${scrollY * 0.24}px) scale(1.06)`,
           }}
         />
-        {/* Soft atmospheric gradient fading smoothly into #0B0C0F */}
+        {/* Light localized scrim only for crisp text contrast — leaves sky & clouds vivid */}
         <div
           aria-hidden="true"
-          className="absolute inset-0 pointer-events-none bg-gradient-to-b from-black/35 via-[#0B0C0F]/45 to-[#0B0C0F]"
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            background:
+              'radial-gradient(ellipse 68% 48% at 50% 42%, rgba(8, 12, 18, 0.38) 0%, rgba(8, 12, 18, 0.12) 60%, transparent 100%)',
+          }}
         />
+        {/* Smooth bottom fade into #0B0C0F only at the very bottom edge */}
         <div
           aria-hidden="true"
-          className="absolute inset-x-0 bottom-0 h-56 bg-gradient-to-t from-[#0B0C0F] via-[#0B0C0F]/85 to-transparent pointer-events-none"
+          className="absolute inset-x-0 bottom-0 h-40 bg-gradient-to-t from-[#0B0C0F] via-[#0B0C0F]/60 to-transparent pointer-events-none"
         />
 
         <div className="max-w-[1120px] w-full mx-auto relative z-10" style={{ transform: `translateY(${scrollY * 0.12}px)` }}>
           <div className="text-center mb-12">
-            <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/30 backdrop-blur-md px-4 py-1.5 text-[11px] uppercase tracking-[0.18em] text-white/90 mb-8 landing-stagger-reveal">
-              <span className="size-1.5 rounded-full bg-white animate-pulse" />
+            <div className="inline-flex items-center gap-2 rounded-full border border-white/30 bg-black/40 backdrop-blur-md px-4 py-1.5 text-[11px] uppercase tracking-[0.18em] text-white font-medium mb-8 shadow-sm landing-stagger-reveal">
+              <span className="size-1.5 rounded-full bg-emerald-400 animate-pulse" />
               Autonomous FinOps Control Plane
             </div>
 
-            <h1 className="font-serif text-5xl sm:text-7xl md:text-8xl leading-[1.03] font-light tracking-tight mb-6 text-balance text-white drop-shadow-[0_4px_24px_rgba(0,0,0,0.45)]">
+            <h1 className="font-serif text-5xl sm:text-7xl md:text-8xl leading-[1.02] font-normal tracking-tight mb-6 text-balance text-white [text-shadow:0_4px_24px_rgba(0,0,0,0.45),0_1px_4px_rgba(0,0,0,0.55)]">
               <span
                 className={`block transition-all duration-300 ${
                   wordVisible ? 'opacity-100 blur-0' : 'opacity-0 blur-md'
@@ -364,23 +370,23 @@ export function CloudPulseLanding() {
               >
                 Optimize <LandingAnimatedText key={wordIndex} text={DYNAMIC_WORDS[wordIndex]} />
               </span>
-              <span className="block landing-stagger-reveal text-white/95" style={{ animationDelay: '90ms' }}>
+              <span className="block landing-stagger-reveal text-white" style={{ animationDelay: '90ms' }}>
                 at scale
               </span>
             </h1>
 
             <p
-              className="text-white/90 text-base md:text-lg max-w-[580px] mx-auto mb-9 leading-relaxed landing-stagger-reveal drop-shadow-[0_2px_12px_rgba(0,0,0,0.55)]"
+              className="text-white text-base md:text-lg max-w-[600px] mx-auto mb-9 leading-relaxed font-normal landing-stagger-reveal [text-shadow:0_2px_14px_rgba(0,0,0,0.55)]"
               style={{ animationDelay: '180ms' }}
             >
               Real-time AWS telemetry, Auto Turn-On &amp; scheduled shutdowns, P95/P99 rightsizing, and an eval-verified
               AI FinOps Copilot — built for startups and enterprise cloud teams.
             </p>
 
-            <div className="flex flex-wrap items-center justify-center gap-3 landing-stagger-reveal" style={{ animationDelay: '260ms' }}>
+            <div className="flex flex-wrap items-center justify-center gap-3.5 landing-stagger-reveal" style={{ animationDelay: '260ms' }}>
               <Link
                 href="/"
-                className="inline-flex items-center gap-2 rounded-full border border-white/25 bg-black/30 backdrop-blur-md text-white px-8 py-3.5 text-sm font-semibold hover:bg-white hover:text-black transition-colors shadow-lg"
+                className="inline-flex items-center gap-2 rounded-full bg-white text-black px-8 py-3.5 text-sm font-semibold hover:bg-zinc-100 transition-all shadow-[0_8px_28px_rgba(0,0,0,0.32)] hover:scale-[1.02]"
               >
                 Launch Live Console
                 <ArrowRight className="size-4" aria-hidden="true" />
@@ -388,7 +394,7 @@ export function CloudPulseLanding() {
               <button
                 type="button"
                 onClick={() => scrollTo('platform')}
-                className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-black/25 backdrop-blur-md px-7 py-3.5 text-sm font-medium text-white hover:bg-white/15 transition-colors"
+                className="inline-flex items-center gap-2 rounded-full border border-white/35 bg-black/35 backdrop-blur-md px-7 py-3.5 text-sm font-medium text-white hover:bg-black/50 transition-all shadow-[0_4px_20px_rgba(0,0,0,0.25)]"
               >
                 Explore Platform
               </button>
@@ -399,7 +405,7 @@ export function CloudPulseLanding() {
           <div ref={dashboardRef} className="mt-12 md:mt-16 landing-stagger-reveal" style={{ animationDelay: '340ms' }}>
             <div style={{ perspective: '1200px' }}>
               <div
-                className="rounded-[24px] border border-white/15 bg-[#111318]/90 shadow-2xl overflow-hidden transition-transform duration-100 ease-linear"
+                className="rounded-[24px] border border-white/25 bg-[#0E1015]/95 shadow-[0_24px_80px_rgba(0,0,0,0.65)] ring-1 ring-white/10 overflow-hidden transition-transform duration-100 ease-linear"
                 style={{
                   transform: `rotateX(${dashboardTilt}deg)`,
                   transformStyle: 'preserve-3d',
