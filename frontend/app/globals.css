@@ -242,6 +242,17 @@ html, body {
   outline-offset: 2px;
 }
 
+/* Brand text selection highlight */
+::selection {
+  background-color: #f97316;
+  color: #ffffff;
+}
+
+::-moz-selection {
+  background-color: #f97316;
+  color: #ffffff;
+}
+
 /* ==========================================================================
    TERRA-INSPIRED LANDING PAGE ANIMATIONS (Pure CSS, Zero Extra Deps)
    ========================================================================== */

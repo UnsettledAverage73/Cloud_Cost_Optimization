@@ -249,7 +249,7 @@ export function CloudPulseLanding() {
   }
 
   return (
-    <div className="relative min-h-screen bg-[#0B0C0F] text-[#F2F3F5] overflow-x-hidden selection:bg-white selection:text-black">
+    <div className="relative min-h-screen bg-[#0B0C0F] text-[#F2F3F5] overflow-x-hidden selection:bg-orange-500 selection:text-white">
       {/* Floating Glass Header */}
       <header className="fixed top-6 left-6 right-6 md:right-auto z-40 border border-white/10 backdrop-blur-md bg-[#0B0C0F]/80 rounded-[16px]">
         <div className="px-5 flex items-center gap-6 h-14">
