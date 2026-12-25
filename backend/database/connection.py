@@ -1,4 +1,5 @@
 import os
+import time
 import logging
 from pathlib import Path
 from typing import AsyncGenerator
@@ -102,9 +103,13 @@ else:
         DATABASE_URL,
         pool_size=10,
         max_overflow=20,
+        pool_timeout=5,
         pool_recycle=300,
         pool_pre_ping=True,
-        connect_args={"connect_timeout": 3},
+        connect_args={
+            "connect_timeout": 3,
+            "options": "-c statement_timeout=15000 -c lock_timeout=5000",
+        },
     )
 
 SyncSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=sync_engine)
@@ -114,6 +119,7 @@ if create_async_engine is not None and async_sessionmaker is not None and not DA
         ASYNC_DATABASE_URL,
         pool_size=10,
         max_overflow=20,
+        pool_timeout=5,
         pool_recycle=300,
         pool_pre_ping=True,
     )
@@ -150,23 +156,28 @@ async def get_async_db() -> AsyncGenerator[AsyncSession, None]:
 
 
 def ping_database() -> dict:
-    """Verify connectivity and TimescaleDB extension status on PostgreSQL."""
+    """Verify connectivity, latency SLI, and TimescaleDB extension status on PostgreSQL."""
+    start = time.perf_counter()
     try:
         with pg_probe_engine.connect() as conn:
             version = conn.execute(text("SELECT version();")).scalar()
             timescale_version = conn.execute(
                 text("SELECT extversion FROM pg_extension WHERE extname='timescaledb';")
             ).scalar()
+            latency_ms = round((time.perf_counter() - start) * 1000, 2)
             return {
                 "status": "connected",
+                "latency_ms": latency_ms,
                 "postgres_version": version,
                 "timescaledb_version": timescale_version or "not installed",
                 "operational_backend": "postgresql",
             }
     except Exception as e:
+        latency_ms = round((time.perf_counter() - start) * 1000, 2)
         logger.debug(f"Database ping failed: {str(e)}")
         return {
             "status": "disconnected",
+            "latency_ms": latency_ms,
             "error": str(e),
             "operational_backend": "sqlite_fallback" if USING_SQLITE_FALLBACK else "disconnected",
         }

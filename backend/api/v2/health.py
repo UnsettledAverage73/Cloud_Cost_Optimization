@@ -8,12 +8,14 @@ from fastapi.responses import JSONResponse
 from datetime import datetime, timezone
 
 try:
-    from database.connection import ping_database
+    from database.connection import ping_database, is_operational_db_available, USING_SQLITE_FALLBACK
+    from core.rate_limiter import rate_limiter
     from services.vector_store import vector_knowledge_store
     from services.opencost_engine import opencost_engine
     from engines.focus_lakehouse import focus_lakehouse
 except ImportError:
-    from backend.database.connection import ping_database
+    from backend.database.connection import ping_database, is_operational_db_available, USING_SQLITE_FALLBACK
+    from backend.core.rate_limiter import rate_limiter
     from backend.services.vector_store import vector_knowledge_store
     from backend.services.opencost_engine import opencost_engine
     from backend.engines.focus_lakehouse import focus_lakehouse
@@ -44,11 +46,16 @@ async def readiness_probe():
     checks = {}
     is_ready = True
 
-    # 1. Database check
+    # 1. Database check (preserves Postgres status + reports operational backend & latency SLI)
     try:
         db_alive = ping_database()
         db_status = db_alive.get("status", "disconnected") if isinstance(db_alive, dict) else ("connected" if db_alive else "disconnected")
         checks["database"] = db_status
+        if isinstance(db_alive, dict) and "latency_ms" in db_alive:
+            checks["db_latency_ms"] = db_alive["latency_ms"]
+        checks["operational_backend"] = "sqlite_fallback" if USING_SQLITE_FALLBACK else "postgresql"
+        checks["operational_db_ready"] = is_operational_db_available()
+        checks["using_sqlite_fallback"] = USING_SQLITE_FALLBACK
         if db_status != "connected":
             is_ready = False
     except Exception as e:
@@ -79,6 +86,12 @@ async def readiness_probe():
         checks["opencost_k8s"] = k8s_status.get("connection_status", "ready")
     except Exception as e:
         checks["opencost_k8s"] = f"error: {str(e)}"
+
+    # 5. Rate limiter capacity telemetry
+    try:
+        checks["rate_limiter"] = rate_limiter.get_stats()
+    except Exception:
+        pass
 
     status_code = status.HTTP_200_OK if is_ready else status.HTTP_503_SERVICE_UNAVAILABLE
     return JSONResponse(

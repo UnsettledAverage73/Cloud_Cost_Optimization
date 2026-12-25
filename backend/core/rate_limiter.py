@@ -16,6 +16,7 @@ from starlette.responses import Response, JSONResponse
 DEFAULT_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_DEFAULT_MAX", "120"))
 HIGH_COMPUTE_MAX_REQUESTS = int(os.getenv("RATE_LIMIT_HIGH_COMPUTE_MAX", "40"))
 WINDOW_SECONDS = int(os.getenv("RATE_LIMIT_WINDOW_SECONDS", "60"))
+MAX_TRACKED_CLIENTS = int(os.getenv("RATE_LIMIT_MAX_CLIENTS", "10000"))
 
 HIGH_COMPUTE_PREFIXES = (
     "/api/v2/copilot/chat",
@@ -40,9 +41,15 @@ EXCLUDED_PATHS = (
 class SlidingWindowRateLimiter:
     """Sliding-window log rate limiter with Redis backend + in-memory fallback."""
 
-    def __init__(self, window_seconds: int = WINDOW_SECONDS, use_redis: bool = True):
+    def __init__(
+        self,
+        window_seconds: int = WINDOW_SECONDS,
+        use_redis: bool = True,
+        max_clients: int = MAX_TRACKED_CLIENTS,
+    ):
         self.window_seconds = window_seconds
         self.use_redis = use_redis
+        self.max_clients = max(100, int(max_clients))
         self._history: Dict[str, deque] = {}
         self._lock = threading.Lock()
         self._last_cleanup = time.time()
@@ -71,6 +78,15 @@ class SlidingWindowRateLimiter:
                 self._last_cleanup = now
 
             if client_key not in self._history:
+                if len(self._history) >= self.max_clients:
+                    self._cleanup_expired(cutoff)
+                if len(self._history) >= self.max_clients:
+                    # Bounded memory guard: evict oldest active bucket when saturated
+                    oldest_key = min(
+                        self._history.items(),
+                        key=lambda item: item[1][-1] if item[1] else 0.0,
+                    )[0]
+                    del self._history[oldest_key]
                 self._history[client_key] = deque()
 
             timestamps = self._history[client_key]
@@ -94,6 +110,14 @@ class SlidingWindowRateLimiter:
     def reset(self):
         with self._lock:
             self._history.clear()
+
+    def get_stats(self) -> Dict[str, int]:
+        with self._lock:
+            return {
+                "tracked_clients": len(self._history),
+                "max_tracked_clients": self.max_clients,
+                "window_seconds": self.window_seconds,
+            }
 
 
 rate_limiter = SlidingWindowRateLimiter()
@@ -121,7 +145,8 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
             return await call_next(request)
 
         forwarded = request.headers.get("X-Forwarded-For")
-        client_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+        raw_ip = forwarded.split(",")[0].strip() if forwarded else (request.client.host if request.client else "unknown")
+        client_ip = (raw_ip[:64] or "unknown")
 
         if path.startswith(HIGH_COMPUTE_PREFIXES):
             max_limit = HIGH_COMPUTE_MAX_REQUESTS

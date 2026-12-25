@@ -5,6 +5,7 @@ Uses embedded DuckDB for zero-copy Parquet and in-memory analytics with automati
 Enables sub-millisecond filtering, aggregation by service/account/region, and custom SQL analytics.
 """
 
+import re
 import time
 import logging
 from pathlib import Path
@@ -18,6 +19,63 @@ except ImportError:
     _HAS_DUCKDB = False
 
 logger = logging.getLogger("finops.engines.lakehouse")
+
+MAX_SQL_LENGTH = 10_000
+MAX_QUERY_ROWS = 5_000
+
+_FORBIDDEN_SQL_TOKENS = re.compile(
+    r"\b("
+    r"insert|update|delete|drop|alter|create|truncate|replace|merge|copy|"
+    r"attach|detach|pragma|install|load|export|import|set|reset|call|execute|"
+    r"vacuum|checkpoint|read_csv|read_csv_auto|read_parquet|read_json|"
+    r"read_json_auto|read_text|read_blob|glob|httpfs|getenv|"
+    r"duckdb_secrets|duckdb_settings|sqlite_master|sqlite_temp_master"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def _escape_sql_literal(value: str) -> str:
+    """Escapes single quotes for safe SQL string literal interpolation (DuckDB file paths)."""
+    return value.replace("'", "''")
+
+
+def _strip_sql_literals(sql: str) -> str:
+    """Replaces single-quoted string literals with empty quotes for keyword inspection."""
+    return re.sub(r"'(?:''|[^'])*'", "''", sql)
+
+
+def validate_readonly_sql(sql_query: str) -> str:
+    """
+    Validates that an ad-hoc FOCUS lakehouse query is a single read-only SELECT/WITH statement
+    without comments, stacked statements, DDL/DML keywords, or filesystem/SSRF table functions.
+    """
+    if not isinstance(sql_query, str):
+        raise ValueError("SQL query must be a string.")
+    clean_sql = sql_query.strip()
+    if not clean_sql:
+        raise ValueError("SQL query must not be empty.")
+    if len(clean_sql) > MAX_SQL_LENGTH:
+        raise ValueError(f"SQL query exceeds maximum length of {MAX_SQL_LENGTH} characters.")
+
+    without_literals = _strip_sql_literals(clean_sql)
+    if "--" in without_literals or "/*" in without_literals or "*/" in without_literals:
+        raise ValueError("SQL comments are not permitted on the FOCUS lakehouse.")
+
+    stripped_semi = without_literals[:-1].strip() if without_literals.endswith(";") else without_literals
+    if ";" in stripped_semi:
+        raise ValueError("Multiple SQL statements are not permitted.")
+
+    normalized = stripped_semi.lstrip()
+    lower_sql = normalized.lower()
+    if not (lower_sql.startswith("select ") or lower_sql.startswith("select\n") or lower_sql.startswith("with ") or lower_sql.startswith("with\n")):
+        raise ValueError("Only SELECT or WITH queries are permitted on the FOCUS lakehouse.")
+
+    forbidden = _FORBIDDEN_SQL_TOKENS.search(without_literals)
+    if forbidden:
+        raise ValueError(f"Forbidden SQL keyword or function '{forbidden.group(1)}' in read-only lakehouse query.")
+
+    return clean_sql[:-1].strip() if clean_sql.endswith(";") else clean_sql
 
 
 class FOCUSLakehouse:
@@ -170,20 +228,21 @@ class FOCUSLakehouse:
             raise RuntimeError("DuckDB is required for direct Parquet ingestion.")
 
         p = Path(parquet_path)
-        path_str = str(p / "*.parquet") if p.is_dir() else str(p)
+        raw_path_str = str(p / "*.parquet") if p.is_dir() else str(p)
+        safe_path_sql = _escape_sql_literal(raw_path_str)
 
         cursor = self.conn.cursor()
         if clear_existing:
             cursor.execute("DELETE FROM focus_costs")
 
         # Discover schema of the parquet file
-        cols_info = self.conn.execute(f"DESCRIBE SELECT * FROM read_parquet('{path_str}') LIMIT 1").fetchall()
+        cols_info = self.conn.execute(f"DESCRIBE SELECT * FROM read_parquet('{safe_path_sql}') LIMIT 1").fetchall()
         col_names = [c[0] for c in cols_info]
 
         if "EffectiveCost" in col_names and "ServiceName" in col_names and "ResourceID" in col_names:
             # Native FOCUS 1.0 parquet schema
             if "ServiceCategory" in col_names and "ResourceName" in col_names:
-                cursor.execute(f"INSERT INTO focus_costs SELECT * FROM read_parquet('{path_str}')")
+                cursor.execute(f"INSERT INTO focus_costs SELECT * FROM read_parquet('{safe_path_sql}')")
             else:
                 cat_expr = '"ServiceCategory"' if "ServiceCategory" in col_names else "'Compute' as ServiceCategory"
                 name_expr = '"ResourceName"' if "ResourceName" in col_names else '"ResourceID" as ResourceName'
@@ -201,7 +260,7 @@ class FOCUSLakehouse:
                         {name_expr}, ResourceType,
                         EffectiveCost, ListCost, BilledCost, UsageQuantity, UsageUnit,
                         PricingQuantity, PricingUnit, Currency
-                    FROM read_parquet('{path_str}')
+                    FROM read_parquet('{safe_path_sql}')
                 """)
         else:
             # Map AWS CUR 2.0 schema
@@ -243,29 +302,26 @@ class FOCUSLakehouse:
                     1.0 as PricingQuantity,
                     'Hours' as PricingUnit,
                     'USD' as Currency
-                FROM read_parquet('{path_str}')
+                FROM read_parquet('{safe_path_sql}')
             """
             cursor.execute(query)
 
         count_res = self.conn.execute("SELECT COUNT(*) FROM focus_costs").fetchone()
         loaded_count = count_res[0] if count_res else 0
-        logger.info(f"Successfully ingested {loaded_count} lines from Parquet {path_str} into DuckDB.")
+        logger.info(f"Successfully ingested {loaded_count} lines from Parquet {raw_path_str} into DuckDB.")
         return loaded_count
 
     def execute_query(self, sql_query: str) -> Dict[str, Any]:
         """
-        Executes an arbitrary read-only SQL query against the focus_costs table.
-        Enforces read-only safety checks.
+        Executes a validated read-only SQL query against the focus_costs table.
+        Enforces strict read-only, comment-free, single-statement, and row-cap safety checks.
         """
-        clean_sql = sql_query.strip()
-        lower_sql = clean_sql.lower()
-        if not (lower_sql.startswith("select") or lower_sql.startswith("with")):
-            raise ValueError("Only SELECT or WITH queries are permitted on the FOCUS lakehouse.")
+        clean_sql = validate_readonly_sql(sql_query)
 
         start_time = time.perf_counter()
         cursor = self.conn.cursor()
         cursor.execute(clean_sql)
-        rows = cursor.fetchall()
+        rows = cursor.fetchmany(MAX_QUERY_ROWS)
         elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
 
         columns = [d[0] for d in cursor.description] if cursor.description else []
@@ -276,8 +332,9 @@ class FOCUSLakehouse:
             "engine": self.engine_type,
             "columns": columns,
             "row_count": len(result_rows),
+            "truncated": len(result_rows) == MAX_QUERY_ROWS,
             "execution_time_ms": elapsed_ms,
-            "rows": result_rows
+            "rows": result_rows,
         }
 
     def get_spend_by_service(self) -> List[Dict[str, Any]]:
@@ -308,13 +365,14 @@ class FOCUSLakehouse:
 
     def get_top_cost_drivers(self, limit: int = 10) -> List[Dict[str, Any]]:
         """Returns top cost driver resources across the enterprise fleet."""
+        safe_limit = max(1, min(int(limit), 500))
         sql = f"""
             SELECT ResourceID, ResourceType, ServiceName, RegionName, 
                    ROUND(EffectiveCost, 2) as MonthlySpend,
                    ProviderName
             FROM focus_costs
             ORDER BY EffectiveCost DESC
-            LIMIT {int(limit)}
+            LIMIT {safe_limit}
         """
         return self.execute_query(sql)["rows"]
 

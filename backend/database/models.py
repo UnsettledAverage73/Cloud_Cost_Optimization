@@ -141,6 +141,7 @@ class CloudResource(Base):
     __table_args__ = (
         Index("idx_account_resource", "account_id", "resource_id", unique=True),
         Index("idx_res_service_region", "service", "region"),
+        Index("idx_res_account_state", "account_id", "state"),
     )
 
     def to_dict(self):
@@ -247,6 +248,12 @@ class OptimizationFinding(Base):
     organization = relationship("Organization", back_populates="findings")
     account = relationship("ConnectedAWSAccount", back_populates="findings")
 
+    __table_args__ = (
+        Index("idx_findings_org_status", "organization_id", "status"),
+        Index("idx_findings_acct_status", "account_id", "status"),
+        Index("idx_findings_resource", "resource_id"),
+    )
+
     def to_dict(self):
         return {
             "id": self.id,
@@ -278,6 +285,11 @@ class RemediationAuditLedger(Base):
     safety_snapshot_id = Column(String(255), nullable=True)
     parameters = Column(JSONType, default=dict, nullable=False)
     executed_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_audit_org_time", "organization_id", "executed_at"),
+        Index("idx_audit_resource_time", "resource_id", "executed_at"),
+    )
 
     def to_dict(self):
         return {
@@ -434,6 +446,10 @@ class ScheduleWaveExecution(Base):
     saved_state = Column(JSONType, default=dict, nullable=False)
     started_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     completed_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("idx_wave_policy_started", "policy_id", "started_at"),
+    )
 
     def to_dict(self):
         return {
@@ -627,6 +643,11 @@ class SLAWatchRecord(Base):
     payload = Column(JSONType, default=dict, nullable=False)
     updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
+    __table_args__ = (
+        Index("idx_sla_status_breached", "status", "sla_breached"),
+        Index("idx_sla_resource", "resource_id"),
+    )
+
 
 class GitOpsPullRequestRecord(Base):
     """Durable store for generated GitOps PR packages and rollback PRs."""
@@ -641,3 +662,8 @@ class GitOpsPullRequestRecord(Base):
     is_rollback = Column(Boolean, nullable=False, default=False)
     payload = Column(JSONType, default=dict, nullable=False)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+
+    __table_args__ = (
+        Index("idx_gitops_pr_created", "created_at"),
+        Index("idx_gitops_pr_status_rollback", "status", "is_rollback"),
+    )

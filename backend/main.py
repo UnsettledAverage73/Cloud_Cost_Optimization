@@ -166,7 +166,12 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+import logging as _logging
 import re as _re
+import uuid as _uuid
+from urllib.parse import urlparse as _urlparse
+
+_gateway_logger = _logging.getLogger("cloudpulse.gateway")
 
 # Enable CORS with secure origins per W3C specification
 _DEFAULT_CORS_ORIGINS = [
@@ -199,13 +204,34 @@ def _cors_headers_for_request(request: Request) -> Dict[str, str]:
     return {}
 
 
+def _validate_https_webhook_url(raw_url: str, field_name: str) -> str:
+    """Rejects non-HTTPS webhook URLs to prevent SSRF against internal/metadata endpoints."""
+    cleaned = str(raw_url or "").strip()
+    if not cleaned:
+        return ""
+    parsed = _urlparse(cleaned)
+    if parsed.scheme != "https" or not parsed.hostname:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid {field_name}: must be a valid https:// URL.",
+        )
+    return cleaned
+
+
 @app.exception_handler(Exception)
 async def global_unhandled_exception_handler(request: Request, exc: Exception):
-    """Ensures unhandled 500 errors return JSON WITH CORS headers rather than masking errors as CORS blocks."""
-    headers = _cors_headers_for_request(request)
+    """Returns a correlation-tagged JSON error envelope with CORS headers without leaking internals in production."""
+    request_id = getattr(request.state, "request_id", None) or request.headers.get("X-Request-ID") or str(_uuid.uuid4())
+    _gateway_logger.exception("[%s] Unhandled exception on %s %s", request_id, request.method, request.url.path)
+    headers = {**_cors_headers_for_request(request), "X-Request-ID": request_id}
+    detail = f"Internal server error: {type(exc).__name__}: {exc}" if settings.debug else "Internal server error."
     return JSONResponse(
         status_code=500,
-        content={"detail": f"Internal server error: {type(exc).__name__}: {exc}"},
+        content={
+            "error": "internal_server_error",
+            "detail": detail,
+            "request_id": request_id,
+        },
         headers=headers,
     )
 
@@ -291,13 +317,15 @@ async def update_settings(payload: dict):
 
     meta = _db()["metadata"]
     if "slackWebhookUrl" in payload:
-        meta["slack_webhook_url"] = payload["slackWebhookUrl"]
-        if payload["slackWebhookUrl"]:
-            os.environ["SLACK_WEBHOOK_URL"] = payload["slackWebhookUrl"]
+        validated_slack = _validate_https_webhook_url(payload["slackWebhookUrl"], "slackWebhookUrl")
+        meta["slack_webhook_url"] = validated_slack
+        if validated_slack:
+            os.environ["SLACK_WEBHOOK_URL"] = validated_slack
     if "teamsWebhookUrl" in payload:
-        meta["teams_webhook_url"] = payload["teamsWebhookUrl"]
-        if payload["teamsWebhookUrl"]:
-            os.environ["TEAMS_WEBHOOK_URL"] = payload["teamsWebhookUrl"]
+        validated_teams = _validate_https_webhook_url(payload["teamsWebhookUrl"], "teamsWebhookUrl")
+        meta["teams_webhook_url"] = validated_teams
+        if validated_teams:
+            os.environ["TEAMS_WEBHOOK_URL"] = validated_teams
     if "slackBotToken" in payload and payload["slackBotToken"] and not payload["slackBotToken"].startswith("••••"):
         meta["slack_bot_token"] = payload["slackBotToken"]
         os.environ["SLACK_BOT_TOKEN"] = payload["slackBotToken"]
@@ -378,7 +406,12 @@ async def issue_auth_token(payload: dict):
     user = str(payload.get("user") or payload.get("email") or "operator@cloudpulse.io")
     role = str(payload.get("role") or FinOpsRole.VIEWER.value)
     tenant_id = str(payload.get("tenant_id") or "org-default")
-    expires_minutes = int(payload.get("expires_minutes", settings.jwt_expiry_minutes))
+    try:
+        expires_minutes = int(payload.get("expires_minutes", settings.jwt_expiry_minutes))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="expires_minutes must be an integer between 1 and 10080.")
+    if expires_minutes < 1 or expires_minutes > 10080:
+        raise HTTPException(status_code=400, detail="expires_minutes must be between 1 and 10080 (7 days).")
     try:
         token = rbac_manager.issue_jwt(user=user, role=role, tenant_id=tenant_id, expires_minutes=expires_minutes)
     except ValueError:

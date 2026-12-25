@@ -362,31 +362,35 @@ class OfflineIngestionCollector:
             raise RuntimeError("DuckDB is required to parse Parquet billing files. Please install duckdb.")
 
         conn = duckdb.connect(":memory:")
-        path_str = str(parquet_path / "*.parquet") if parquet_path.is_dir() else str(parquet_path)
+        raw_path_str = str(parquet_path / "*.parquet") if parquet_path.is_dir() else str(parquet_path)
+        safe_path_sql = raw_path_str.replace("'", "''")
 
-        cols_info = conn.execute(f"DESCRIBE SELECT * FROM read_parquet('{path_str}') LIMIT 1").fetchall()
-        col_names = [c[0] for c in cols_info]
+        try:
+            cols_info = conn.execute(f"DESCRIBE SELECT * FROM read_parquet('{safe_path_sql}') LIMIT 1").fetchall()
+            col_names = [c[0] for c in cols_info]
 
-        cost_col = next((c for c in ["EffectiveCost", "lineItem/UnblendedCost", "lineItem/NetUnblendedCost", "BilledCost", "cost"] if c in col_names), None)
-        res_col = next((c for c in ["ResourceId", "ResourceID", "lineItem/ResourceId", "resource_id"] if c in col_names), None)
-        prod_col = next((c for c in ["ServiceName", "lineItem/ProductCode", "ProductCode", "service"] if c in col_names), None)
-        type_col = next((c for c in ["ResourceType", "product/instanceType", "instance_type"] if c in col_names), None)
+            cost_col = next((c for c in ["EffectiveCost", "lineItem/UnblendedCost", "lineItem/NetUnblendedCost", "BilledCost", "cost"] if c in col_names), None)
+            res_col = next((c for c in ["ResourceId", "ResourceID", "lineItem/ResourceId", "resource_id"] if c in col_names), None)
+            prod_col = next((c for c in ["ServiceName", "lineItem/ProductCode", "ProductCode", "service"] if c in col_names), None)
+            type_col = next((c for c in ["ResourceType", "product/instanceType", "instance_type"] if c in col_names), None)
 
-        cost_expr = f'COALESCE(TRY_CAST("{cost_col}" AS DOUBLE), 0.0)' if cost_col else "0.0"
-        res_expr = f'COALESCE("{res_col}", \'\')' if res_col else "''"
-        prod_expr = f'COALESCE("{prod_col}", \'\')' if prod_col else "''"
-        type_expr = f'COALESCE("{type_col}", \'t3.micro\')' if type_col else "'t3.micro'"
+            cost_expr = f'COALESCE(TRY_CAST("{cost_col}" AS DOUBLE), 0.0)' if cost_col else "0.0"
+            res_expr = f'COALESCE("{res_col}", \'\')' if res_col else "''"
+            prod_expr = f'COALESCE("{prod_col}", \'\')' if prod_col else "''"
+            type_expr = f'COALESCE("{type_col}", \'t3.micro\')' if type_col else "'t3.micro'"
 
-        query = f"""
-            SELECT 
-                {res_expr} as resource_id,
-                {prod_expr} as product_code,
-                {type_expr} as instance_type,
-                SUM({cost_expr}) as total_cost
-            FROM read_parquet('{path_str}')
-            GROUP BY 1, 2, 3
-        """
-        rows = conn.execute(query).fetchall()
+            query = f"""
+                SELECT 
+                    {res_expr} as resource_id,
+                    {prod_expr} as product_code,
+                    {type_expr} as instance_type,
+                    SUM({cost_expr}) as total_cost
+                FROM read_parquet('{safe_path_sql}')
+                GROUP BY 1, 2, 3
+            """
+            rows = conn.execute(query).fetchall()
+        finally:
+            conn.close()
 
         nodes = []
         volumes = []

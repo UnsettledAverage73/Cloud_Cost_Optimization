@@ -54,10 +54,12 @@ class CURIngestionEngine:
         out = Path(output_path) if output_path else self.data_dir / "sample_cur_2_0.parquet"
         out.parent.mkdir(parents=True, exist_ok=True)
 
+        safe_count = max(1, min(int(num_records), 100_000))
+        safe_out_sql = str(out).replace("'", "''")
         con = duckdb.connect(":memory:")
-
-        # Create realistic enterprise CUR 2.0 schema matching AWS export specifications
-        con.execute(f"""
+        try:
+            # Create realistic enterprise CUR 2.0 schema matching AWS export specifications
+            con.execute(f"""
             CREATE TABLE sample_cur AS
             SELECT 
                 'bill-' || (i % 5)::VARCHAR as "bill/BillingAccountId",
@@ -117,12 +119,13 @@ class CURIngestionEngine:
                 'Hours' as "lineItem/UsageUnit",
                 CURRENT_TIMESTAMP - INTERVAL (i % 30) DAY as "lineItem/UsageStartDate",
                 CURRENT_TIMESTAMP - INTERVAL ((i % 30) - 1) DAY as "lineItem/UsageEndDate"
-            FROM generate_series(1, {num_records}) t(i)
+            FROM generate_series(1, {safe_count}) t(i)
         """)
 
-        con.execute(f"COPY sample_cur TO '{out}' (FORMAT PARQUET)")
-        con.close()
-        logger.info(f"Synthesized realistic enterprise CUR 2.0 Parquet with {num_records} lines at {out}")
+            con.execute(f"COPY sample_cur TO '{safe_out_sql}' (FORMAT PARQUET)")
+        finally:
+            con.close()
+        logger.info(f"Synthesized realistic enterprise CUR 2.0 Parquet with {safe_count} lines at {out}")
         return str(out)
 
     def ingest_cur_parquet(self, parquet_path: str, clear_existing: bool = True) -> Dict[str, Any]:
