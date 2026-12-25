@@ -19,6 +19,7 @@ import {
   Zap,
 } from 'lucide-react'
 import { LandingAnimatedText } from './LandingAnimatedText'
+import { CLOUD_REGION_NODES, CloudRegionMap } from './CloudRegionMap'
 
 function AnimatedMetric({ value }: { value: string }) {
   const [display, setDisplay] = useState(value)
@@ -182,6 +183,7 @@ export function CloudPulseLanding() {
   const [openFaq, setOpenFaq] = useState<number | null>(0)
   const [email, setEmail] = useState('')
   const [subscribed, setSubscribed] = useState(false)
+  const [selectedRegion, setSelectedRegion] = useState('us-east-1')
   const dashboardRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -539,25 +541,40 @@ export function CloudPulseLanding() {
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            {GLOBAL_REGIONS.map((region) => (
-              <div
-                key={region.code}
-                className="rounded-xl border border-white/10 bg-white/[0.02] p-5 hover:border-white/25 transition-colors"
-              >
-                <div className="flex items-center justify-between mb-3">
-                  <span className="inline-flex items-center gap-2 font-mono text-xs text-white">
-                    <Globe className="size-3.5 text-zinc-400" aria-hidden="true" />
-                    {region.code}
-                  </span>
-                  <span className="text-[10px] font-mono uppercase tracking-wider text-zinc-300 border border-white/15 rounded-full px-2 py-0.5">
-                    {region.nodes}
-                  </span>
-                </div>
-                <div className="text-base font-medium text-white">{region.name}</div>
-                <div className="text-xs text-[#A7ABB3] mt-1">{region.role}</div>
-              </div>
-            ))}
+          <div className="mb-8">
+            <CloudRegionMap
+              selectedCode={selectedRegion}
+              onSelectRegion={setSelectedRegion}
+            />
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {CLOUD_REGION_NODES.map((region) => {
+              const active = selectedRegion === region.code
+              return (
+                <button
+                  key={region.code}
+                  type="button"
+                  onClick={() => setSelectedRegion(region.code)}
+                  onMouseEnter={() => setSelectedRegion(region.code)}
+                  className={`text-left rounded-xl border p-4 transition-colors ${
+                    active
+                      ? 'border-white/35 bg-white/[0.06]'
+                      : 'border-white/10 bg-white/[0.02] hover:border-white/25'
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-2">
+                    <span className="inline-flex items-center gap-2 font-mono text-xs text-white">
+                      <span className={`size-2 rounded-full ${region.dotClass}`} aria-hidden="true" />
+                      {region.code}
+                    </span>
+                    <span className="text-[10px] font-mono text-zinc-400">{region.latency}</span>
+                  </div>
+                  <div className="text-sm font-medium text-white">{region.name}</div>
+                  <div className="text-[11px] text-[#A7ABB3] mt-0.5">{region.role}</div>
+                </button>
+              )
+            })}
           </div>
         </div>
       </section>
