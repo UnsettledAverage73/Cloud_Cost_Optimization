@@ -26,6 +26,7 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { EmptyState } from '@/components/empty-state'
 import { SandboxSimulateModal } from '@/components/dashboard/modals/SandboxSimulateModal'
 import { SectionTitle, SectionStatusBadge } from '@/components/dashboard'
+import { OptimizationPipelinePanel } from './OptimizationPipelinePanel'
 import { useOptimisticToast } from '@/components/ui/optimistic-toast'
 import { createApiClient } from '@/lib/api-client'
 import { formatCurrency } from '@/lib/formatters'
@@ -42,6 +43,7 @@ interface OptimizationViewProps {
 }
 
 export function OptimizationView({
+  accessMode,
   items = [],
   applied = [],
   setApplied,
@@ -239,7 +241,7 @@ export function OptimizationView({
             {pendingItems.length > 0 ? (
               <Button
                 onClick={handleApplyAllRemaining}
-                className="bg-sky-600 text-white hover:bg-sky-500 text-xs font-semibold shadow-xs"
+                className="bg-primary text-primary-foreground hover:bg-primary/90 text-xs font-semibold shadow-xs"
               >
                 <Zap className="mr-1.5 size-3.5" />Apply remaining ({pendingItems.length})
               </Button>
@@ -253,6 +255,16 @@ export function OptimizationView({
               </Button>
             )}
           </div>
+        }
+      />
+
+      {/* 5-Step Optimization Pipeline, Reality Check & 12-Technique Catalog */}
+      <OptimizationPipelinePanel
+        recommendationsCount={items.length}
+        appliedCount={appliedItems.length}
+        accessMode={accessMode}
+        onTriggerSandbox={
+          pendingItems.length > 0 ? () => setSandboxTarget(pendingItems[0]) : undefined
         }
       />
 

@@ -339,7 +339,7 @@ export function SettingsView({
               />
             </label>
             <Button
-              className="w-fit bg-sky-600 dark:bg-sky-400 text-white dark:text-slate-950 hover:bg-sky-700 dark:hover:bg-sky-300 font-semibold text-xs"
+              className="w-fit bg-primary text-primary-foreground hover:bg-primary/90 font-semibold text-xs"
               onClick={handleSave}
               disabled={saving || !loaded}
             >
@@ -440,7 +440,7 @@ export function SettingsView({
                     type="checkbox"
                     checked={alertRules.on_anomaly}
                     onChange={(e) => setAlertRules({ ...alertRules, on_anomaly: e.target.checked })}
-                    className="rounded border-border bg-background accent-sky-600 dark:accent-sky-400"
+                    className="rounded border-border bg-background accent-foreground"
                   />
                   <span>Spend Anomalies & Runaway Spikes</span>
                 </label>
@@ -449,7 +449,7 @@ export function SettingsView({
                     type="checkbox"
                     checked={alertRules.on_grace_period}
                     onChange={(e) => setAlertRules({ ...alertRules, on_grace_period: e.target.checked })}
-                    className="rounded border-border bg-background accent-sky-600 dark:accent-sky-400"
+                    className="rounded border-border bg-background accent-foreground"
                   />
                   <span>10-Min Pre-Stop Grace Period Warnings</span>
                 </label>
@@ -458,7 +458,7 @@ export function SettingsView({
                     type="checkbox"
                     checked={alertRules.on_sla_breach}
                     onChange={(e) => setAlertRules({ ...alertRules, on_sla_breach: e.target.checked })}
-                    className="rounded border-border bg-background accent-sky-600 dark:accent-sky-400"
+                    className="rounded border-border bg-background accent-foreground"
                   />
                   <span>Post-Remediation SLA Degradation</span>
                 </label>
@@ -467,7 +467,7 @@ export function SettingsView({
                     type="checkbox"
                     checked={alertRules.on_gitops_pr}
                     onChange={(e) => setAlertRules({ ...alertRules, on_gitops_pr: e.target.checked })}
-                    className="rounded border-border bg-background accent-sky-600 dark:accent-sky-400"
+                    className="rounded border-border bg-background accent-foreground"
                   />
                   <span>GitOps Remediation PR Delivery</span>
                 </label>
@@ -476,7 +476,7 @@ export function SettingsView({
                     type="checkbox"
                     checked={alertRules.on_batch_digest}
                     onChange={(e) => setAlertRules({ ...alertRules, on_batch_digest: e.target.checked })}
-                    className="rounded border-border bg-background accent-sky-600 dark:accent-sky-400"
+                    className="rounded border-border bg-background accent-foreground"
                   />
                   <span>Weekly / Scheduled Batch Digests</span>
                 </label>
@@ -559,7 +559,7 @@ export function SettingsView({
                       type="checkbox"
                       checked={alertRules.auto_stop_on_grace_expiry ?? true}
                       onChange={(e) => setAlertRules({ ...alertRules, auto_stop_on_grace_expiry: e.target.checked })}
-                      className="rounded border-border bg-background accent-sky-600 dark:accent-sky-400"
+                      className="rounded border-border bg-background accent-foreground"
                     />
                     <span>Automatically execute safe shutdown if operator does not click 'Keep Running' before grace period expires</span>
                   </label>
@@ -755,7 +755,7 @@ export function SettingsView({
                 connectedAccounts.map((account: any, idx: number) => (
                   <div
                     key={`${account.account_name || account.provider || 'account'}-${idx}`}
-                    className={`rounded-lg border p-4 ${account.active ? 'border-sky-500/30 bg-sky-50 dark:bg-sky-400/10' : 'border-border bg-card shadow-xs'}`}
+                    className={`rounded-lg border p-4 ${account.active ? 'border-foreground/40 bg-muted/40' : 'border-border bg-card shadow-xs'}`}
                   >
                     <div className="flex items-center justify-between gap-3">
                       <div>
@@ -765,7 +765,7 @@ export function SettingsView({
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
-                        {account.active && <Badge className="bg-sky-600 dark:bg-sky-400 text-white dark:text-slate-950 font-semibold">Active</Badge>}
+                        {account.active && <Badge className="bg-primary text-primary-foreground font-semibold">Active</Badge>}
                         {!account.active && (
                           <Button
                             variant="outline"
